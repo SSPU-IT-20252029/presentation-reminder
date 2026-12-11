@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveTime};
 use poise::serenity_prelude as serenity;
 
 use crate::data::Data;
@@ -29,6 +29,7 @@ pub async fn schedule(_ctx: Context<'_>) -> Result<(), Error> {
 }
 
 #[poise::command(slash_command)]
+#[allow(clippy::too_many_arguments)]
 /// Create a schedule and post it to a channel.
 pub async fn create(
     ctx: Context<'_>,
@@ -36,6 +37,9 @@ pub async fn create(
     #[description = "Schedule title"] title: String,
     #[description = "Recurring class day"] class_day: ClassDay,
     #[description = "First class date (YYYY-MM-DD)"] start_date: String,
+    #[description = "Class start time in HH:MM 24-hour form (default 08:00)"] start_time: Option<
+        String,
+    >,
     #[description = "IANA timezone for reminder times (default UTC), e.g. Europe/Berlin"]
     timezone: Option<String>,
     #[description = "Optional CSV file with who;theme;discord_ids rows"] file: Option<
@@ -51,6 +55,10 @@ pub async fn create(
     }
     let weekday = class_day.iso_weekday();
     let start = parse_date(&start_date)?;
+    let class_time = match start_time {
+        Some(value) => parse_time(&value)?,
+        None => NaiveTime::from_hms_opt(8, 0, 0).expect("08:00 is valid"),
+    };
     let timezone = timezone.unwrap_or_else(|| "UTC".to_string());
     let timezone = timezone.trim().to_string();
     if timezone.parse::<chrono_tz::Tz>().is_err() {
@@ -84,6 +92,7 @@ pub async fn create(
                 title: &title,
                 class_weekday: weekday,
                 timezone: &timezone,
+                class_time,
                 start_date: start,
                 log_channel_id: None,
             },
@@ -196,6 +205,11 @@ pub async fn show(
     };
     if archived {
         return Err(DomainError::Archived.into());
+    }
+
+    {
+        let conn = ctx.data().pool.get()?;
+        domain_schedule::recompute_dates(&conn, schedule_id)?;
     }
 
     sync_schedule(ctx.http(), &ctx.data().pool, schedule_id).await?;
@@ -541,11 +555,11 @@ pub async fn item_restore(
 }
 
 #[poise::command(slash_command, rename = "skip")]
-/// Skip a presenter and optionally move them to the end of the queue.
+/// Skip a presenter permanently or optionally move them to the end of the queue.
 pub async fn item_skip(
     ctx: Context<'_>,
     #[description = "Presentation item ID"] item_id: i64,
-    #[description = "Move the presenter to the end of the queue (default true)"]
+    #[description = "Move the presenter to the end of the queue (default false)"]
     move_to_end: Option<bool>,
 ) -> Result<(), Error> {
     ensure_admin(ctx).await?;
@@ -556,7 +570,7 @@ pub async fn item_skip(
     let outcome = {
         let mut conn = ctx.data().pool.get()?;
         ensure_item_in_guild(&conn, item_id, guild)?;
-        domain_schedule::skip(&mut conn, item_id, move_to_end.unwrap_or(true), actor)?
+        domain_schedule::skip(&mut conn, item_id, move_to_end.unwrap_or(false), actor)?
     };
 
     sync_schedule(ctx.http(), &ctx.data().pool, outcome.schedule.id).await?;
@@ -755,6 +769,12 @@ fn ensure_item_in_guild(
 fn parse_date(value: &str) -> Result<NaiveDate, DomainError> {
     NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d")
         .map_err(|_| DomainError::InvalidDate(format!("expected YYYY-MM-DD, got {value:?}")))
+}
+
+fn parse_time(value: &str) -> Result<NaiveTime, DomainError> {
+    NaiveTime::parse_from_str(value.trim(), "%H:%M").map_err(|_| {
+        DomainError::InvalidInput(format!("expected a 24-hour time HH:MM, got {value:?}"))
+    })
 }
 
 fn guild_id(ctx: Context<'_>) -> Result<i64, DomainError> {

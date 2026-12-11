@@ -1,4 +1,4 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduleStatus {
@@ -82,6 +82,7 @@ pub struct Schedule {
     pub title: String,
     pub class_weekday: u32,
     pub timezone: String,
+    pub class_time: NaiveTime,
     pub start_date: NaiveDate,
     pub week_offset: i64,
     pub log_channel_id: Option<i64>,

@@ -100,6 +100,7 @@ CREATE TABLE schedule_messages (
     title           TEXT NOT NULL,
     class_weekday   INTEGER NOT NULL,          -- ISO: 1=Mon .. 7=Sun
     timezone        TEXT NOT NULL DEFAULT 'UTC',
+    class_time      TEXT NOT NULL DEFAULT '08:00', -- local HH:MM
     start_date      TEXT NOT NULL,             -- ISO date of first session
     log_channel_id  INTEGER,                   -- optional per-schedule override
     status          TEXT NOT NULL DEFAULT 'active'
@@ -185,8 +186,8 @@ resolved. Only `pending` items receive upcoming dates and are candidates for
 - Discord snowflakes (`guild_id`, `channel_id`, `message_id`, `actor_id`) are
   stored as `i64`; current snowflakes fit comfortably.
 - Timestamps are UTC ISO-8601 strings (`2026-12-07T18:00:00Z`). The schedule's
-  `timezone` is applied when rendering dates and when calculating reminder
-  times.
+  `timezone` and `class_time` are applied when rendering dates and when
+  calculating reminder payloads.
 - Money-shots: the message and its entries are written in a single transaction,
   then the Discord message is edited. If the edit fails, the DB still reflects
   the intended state and the next render retries.
@@ -212,7 +213,7 @@ Template (Discord markdown in the embed description):
 
 ```text
 **Up next**
-**Alice & Bob** · <t:1767614400:d> · <t:1767614400:R>
+**Alice & Bob** · <t:1767600000:d> · <t:1767600000:t> · <t:1767600000:R>
 *Rust ownership*
 
 **After that**
@@ -220,7 +221,7 @@ Template (Discord markdown in the embed description):
 *Async runtimes*
 
 **Schedule**
-• <t:1767614400:d> · **Alice & Bob** · *Rust ownership*
+• <t:1767600000:d> · <t:1767600000:t> · **Alice & Bob** · *Rust ownership*
 • <t:1768219200:d> · **Carol** · *Async runtimes*
 [done] <t:1767009600:d> · **Dave** · *Heat*
 ~~[skipped] <t:1766404800:d> · **Eve** · *Optics*~~
@@ -234,17 +235,19 @@ Rules:
 - The top section is always present. With no pending item it renders
   `**Up next**` followed by `*No presenters are scheduled.*`.
 - `Up next` is the first pending item; `After that` is the second. Show `who`
-  bold, the session date as `<t:UNIX:d>`, the relative time as `<t:UNIX:R>`,
-  then the theme italic on its own line (omit the line when the theme is empty).
+  bold, the session date as `<t:UNIX:d>`, the start time as `<t:UNIX:t>`, the
+  relative time as `<t:UNIX:R>`, then the theme italic on its own line (omit the
+  line when the theme is empty). Schedule rows also include date and time.
 - Schedule list order: pending first, then done, then skipped; each group keeps
   `position` order. `archived` items are omitted. Done rows are prefixed
   `[done]`; skipped rows are struck through and prefixed `[skipped]`.
 - `who` and `theme` are escaped for Discord markdown (`\*`, `\_`, ...) but
   otherwise rendered verbatim, so `"Alice & Bob"` stays one entry.
-- Timestamps: convert each `NaiveDate` to an instant at **12:00 local time in
-  `schedule.timezone`** using `chrono_tz::Tz`, then format `<t:UNIX:d>` or
-  `<t:UNIX:R>`. Noon avoids midnight DST gaps and reduces viewer day-boundary
-  surprises. Discord always renders timestamps in the viewer's own timezone.
+- Timestamps: convert each `NaiveDate` and `schedule.class_time` to an instant in
+  `schedule.timezone` using `chrono_tz::Tz`, then format `<t:UNIX:d>`,
+  `<t:UNIX:t>`, or `<t:UNIX:R>`. The configured class start keeps the displayed
+  time and the relative countdown accurate. Discord always renders timestamps
+  in the viewer's own timezone.
 - Caps: at most 20 list rows; `who` and `theme` are clamped to 160 characters;
   the description is capped at 3999 characters. When rows remain, append
   `+N more`. Append the summary counts whenever the list is non-empty.
@@ -267,7 +270,7 @@ Group commands under `/schedule`, `/item`, `/config`, and `/test`.
 
 | Command | Purpose |
 | --- | --- |
-| `/schedule create channel title class_day start_date [timezone] [csv]` | Create a schedule, optionally import presenters and Discord IDs, then post. |
+| `/schedule create channel title class_day start_date [start_time] [timezone] [csv]` | Create a schedule, optionally import presenters and Discord IDs, then post. |
 | `/schedule import schedule_id file` | Append CSV rows to an existing schedule and re-render. |
 | `/schedule show schedule_id` | Render a preview / force a refresh. |
 | `/schedule list [channel]` | List tracked schedules with IDs and status. |
@@ -279,7 +282,7 @@ Group commands under `/schedule`, `/item`, `/config`, and `/test`.
 | `/item add schedule_id who theme` | Append one manual entry. |
 | `/item remove item_id` | Soft-delete one entry. |
 | `/item restore item_id` | Restore one entry to its original position. |
-| `/item skip item_id [move_to_end]` | Skip a session; optionally defer to queue end. |
+| `/item skip item_id [move_to_end]` | Skip a session; set `move_to_end` to defer to the queue end. |
 | `/item reschedule item_id date` | Move an entry to an explicit class date. |
 | `/config log_channel channel` | Set the guild-wide audit log channel. |
 | `/test ping item_id` | Send the channel reminder ping immediately (admin only). |
@@ -294,13 +297,14 @@ only permission model; no per-command ACLs.
 
 1. Validate `start_date` falls on `class_weekday`; if not, return an ephemeral
    error with the next valid date.
-2. Validate `timezone` is an IANA name (default `UTC`).
-3. Insert `schedule_messages` (status `active`).
-4. If a CSV attachment is present, parse it (Section 9) and insert items and
+2. Validate `start_time` is `HH:MM` in 24-hour form (default `08:00`).
+3. Validate `timezone` is an IANA name (default `UTC`).
+4. Insert `schedule_messages` (status `active`).
+5. If a CSV attachment is present, parse it (Section 9) and insert items and
    presenter IDs in order; otherwise insert nothing.
-5. Assign dates via `recompute_dates` (Section 7).
-6. Post the rendered message to `channel`, store `message_id`.
-7. Write `transition_log` rows for creation/import and emit log embeds.
+6. Assign dates via `recompute_dates` (Section 7).
+7. Post the rendered message to `channel`, store `message_id`.
+8. Write `transition_log` rows for creation/import and emit log embeds.
 
 ### 5.3 Advance flow ("Done / Advance" button)
 
@@ -327,8 +331,10 @@ clicking simultaneously safe: exactly one update wins. The stale-button check
 additionally protects after a restart when `item_id` no longer matches.
 
 The button is usable by anyone who can see the channel; no confirmations, no
-modals. A second "Skip" button uses `skip:<schedule_id>:<item_id>` and calls the
-same skip logic as `/item skip`.
+modals. A second "Skip" button uses `skip:<schedule_id>:<item_id>` and marks the
+current item `skipped` without moving it to the end, so the queue does not
+rotate. Skipped items are not pinged or reminded again. `/item skip` defaults to
+the same permanent skip; pass `move_to_end:true` to defer someone instead.
 
 Reminder DMs carry one `mute:<item_id>` button. Clicking it toggles
 `presentation_mentions.muted` for the clicking user and that item only. The
@@ -434,6 +440,10 @@ persist changed dates in one transaction
 After an `advance`, `week_offset` is reset to 0 because the done item's date
 already contains the shift.
 
+On startup, `recompute_all_active` runs this for every active schedule so
+holiday and class-time rule changes also repair existing dates. `/schedule show`
+recomputes before re-rendering.
+
 Only `pending` items get future dates. `done` items retain their historical
 date. `skipped` items keep the date they were skipped from, for the audit trail.
 Dates are recomputed after every structural change: create, import, advance,
@@ -444,12 +454,13 @@ skip, reschedule, remove, restore.
 `/item skip <item_id> [move_to_end]` handles an absent presenter:
 
 - Mark the item `skipped`, `updated_at=now`.
-- If `move_to_end=true` (the common case): set the item back to `pending` with
+- If `move_to_end=false` (the default and the schedule message button): leave it
+  `skipped` (resolved, not retried automatically). The queue does not rotate and
+  the presenter is not reminded again. The operator can later call
+  `/item skip <item_id> move_to_end:true` to put them back at the end.
+- If `move_to_end=true`: set the item back to `pending` with
   `position = MAX(position) + 1`, so the presenter returns at the back of the
   queue. Dates for everyone else move up by one session.
-- If `move_to_end=false`: leave it `skipped` (resolved, not retried
-  automatically). The operator can later `/item reschedule` or `/item restore`
-  it.
 - Recompute dates, re-render, log `skipped` with the target date and disposition.
 
 ### 7.4 Explicit reschedule
@@ -566,7 +577,8 @@ reminders for pending items on active schedules:
 Rules:
 
 - A reminder is due when `now >= target` and `now < target + 24h`, so a restart
-  shortly after 07:30 still delivers it.
+  shortly after 07:30 still delivers it. Reminder text uses the schedule's
+  `class_time` for the displayed session time and countdown.
 - `reminder_deliveries` is checked before sending and written after, preventing
   duplicates across ticks and restarts.
 - Dates are recalculated when the queue changes; if an item's date changes, its

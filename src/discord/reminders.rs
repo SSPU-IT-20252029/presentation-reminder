@@ -7,7 +7,7 @@ use poise::serenity_prelude as serenity;
 use crate::db::Pool;
 use crate::db::models::{Item, ItemStatus, Mention, Schedule, ScheduleStatus};
 use crate::db::queries as q;
-use crate::discord::render::{date_ts, escape_markdown, relative_ts, truncate_chars};
+use crate::discord::render::{date_ts, escape_markdown, relative_ts, time_ts, truncate_chars};
 
 const TICK_SECONDS: u64 = 60;
 const REMINDER_HOUR: u32 = 7;
@@ -359,14 +359,17 @@ fn test_dm_content(schedule: &Schedule, item: &Item, tz: Tz) -> String {
 
 fn reminder_sentence(schedule: &Schedule, item: &Item, kind: ReminderKind, tz: Tz) -> String {
     format!(
-        "Reminder: **{}** presentation {} — {} ({}).{}",
+        "Reminder: **{}** presentation {} — {} · {} ({}){}",
         escape_markdown(schedule.title.trim()),
         kind.phrase(),
         item.scheduled_date
-            .map(|date| date_ts(date, tz))
+            .map(|date| date_ts(date, schedule.class_time, tz))
             .unwrap_or_default(),
         item.scheduled_date
-            .map(|date| relative_ts(date, tz))
+            .map(|date| time_ts(date, schedule.class_time, tz))
+            .unwrap_or_default(),
+        item.scheduled_date
+            .map(|date| relative_ts(date, schedule.class_time, tz))
             .unwrap_or_default(),
         theme_suffix(item)
     )
@@ -374,13 +377,16 @@ fn reminder_sentence(schedule: &Schedule, item: &Item, kind: ReminderKind, tz: T
 
 fn presentation_sentence(schedule: &Schedule, item: &Item, tz: Tz) -> String {
     format!(
-        "**{}** presentation on {} ({}){}",
+        "**{}** presentation on {} · {} ({}){}",
         escape_markdown(schedule.title.trim()),
         item.scheduled_date
-            .map(|date| date_ts(date, tz))
+            .map(|date| date_ts(date, schedule.class_time, tz))
             .unwrap_or_default(),
         item.scheduled_date
-            .map(|date| relative_ts(date, tz))
+            .map(|date| time_ts(date, schedule.class_time, tz))
+            .unwrap_or_default(),
+        item.scheduled_date
+            .map(|date| relative_ts(date, schedule.class_time, tz))
             .unwrap_or_default(),
         theme_suffix(item)
     )

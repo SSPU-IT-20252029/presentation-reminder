@@ -1,4 +1,4 @@
-use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDate, NaiveTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::models::{Item, ItemSource, ItemStatus, Mention, Schedule, ScheduleStatus};
@@ -19,8 +19,17 @@ fn parse_date(value: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
 }
 
+fn parse_time(value: &str) -> NaiveTime {
+    NaiveTime::parse_from_str(value, "%H:%M")
+        .unwrap_or_else(|_| NaiveTime::from_hms_opt(8, 0, 0).expect("08:00 is valid"))
+}
+
 fn date_string(date: NaiveDate) -> String {
     date.format("%Y-%m-%d").to_string()
+}
+
+fn time_string(time: NaiveTime) -> String {
+    time.format("%H:%M").to_string()
 }
 
 fn datetime_string(value: DateTime<Utc>) -> String {
@@ -29,6 +38,7 @@ fn datetime_string(value: DateTime<Utc>) -> String {
 
 fn map_schedule(row: &Row<'_>) -> SqlResult<Schedule> {
     let start: String = row.get("start_date")?;
+    let class_time: String = row.get("class_time")?;
     let created: String = row.get("created_at")?;
     let updated: String = row.get("updated_at")?;
     let archived: Option<String> = row.get("archived_at")?;
@@ -45,6 +55,7 @@ fn map_schedule(row: &Row<'_>) -> SqlResult<Schedule> {
         title: row.get("title")?,
         class_weekday: row.get::<_, i64>("class_weekday")? as u32,
         timezone: row.get("timezone")?,
+        class_time: parse_time(&class_time),
         start_date,
         week_offset: row.get("week_offset")?,
         log_channel_id: row.get("log_channel_id")?,
@@ -88,6 +99,7 @@ pub fn insert_schedule(
     title: &str,
     class_weekday: u32,
     timezone: &str,
+    class_time: NaiveTime,
     start_date: NaiveDate,
     log_channel_id: Option<i64>,
 ) -> SqlResult<i64> {
@@ -95,14 +107,15 @@ pub fn insert_schedule(
     conn.execute(
         "INSERT INTO schedule_messages
             (guild_id, channel_id, message_id, title, class_weekday, timezone,
-             start_date, log_channel_id, status, created_at, updated_at, archived_at)
-         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, 'active', ?8, ?8, NULL)",
+             class_time, start_date, log_channel_id, status, created_at, updated_at, archived_at)
+         VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, 'active', ?9, ?9, NULL)",
         params![
             guild_id,
             channel_id,
             title,
             class_weekday as i64,
             timezone,
+            time_string(class_time),
             date_string(start_date),
             log_channel_id,
             now,

@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, Utc};
+use chrono::{NaiveDate, NaiveTime, Utc};
 use rusqlite::Connection;
 
 use crate::db::models::{Item, ItemSource, ItemStatus, Schedule, ScheduleStatus};
@@ -13,6 +13,7 @@ pub struct NewSchedule<'a> {
     pub title: &'a str,
     pub class_weekday: u32,
     pub timezone: &'a str,
+    pub class_time: NaiveTime,
     pub start_date: NaiveDate,
     pub log_channel_id: Option<i64>,
 }
@@ -59,6 +60,7 @@ pub fn create(
         new.title.trim(),
         new.class_weekday,
         new.timezone,
+        new.class_time,
         new.start_date,
         new.log_channel_id,
     )?;
@@ -627,6 +629,14 @@ pub fn remove_holiday(
     })
 }
 
+pub fn recompute_all_active(conn: &Connection) -> Result<usize, DomainError> {
+    let schedules = q::list_active_schedules(conn)?;
+    for schedule in &schedules {
+        recompute_dates(conn, schedule.id)?;
+    }
+    Ok(schedules.len())
+}
+
 pub fn recompute_dates(conn: &Connection, schedule_id: i64) -> Result<(), DomainError> {
     let schedule = q::get_schedule(conn, schedule_id)?.ok_or(DomainError::NotFound("schedule"))?;
     let items = q::get_items(conn, schedule_id)?;
@@ -691,6 +701,7 @@ mod tests {
             title: "Physics",
             class_weekday: 5,
             timezone: "UTC",
+            class_time: NaiveTime::from_hms_opt(8, 0, 0).unwrap(),
             start_date: date(2026, 12, 4),
             log_channel_id: None,
         }
@@ -1095,5 +1106,42 @@ mod tests {
 
         let items = items(&conn, schedule.id);
         assert_eq!(items[0].scheduled_date, Some(date(2027, 1, 8)));
+    }
+
+    #[test]
+    fn recompute_all_active_covers_every_active_schedule() {
+        let pool = pool();
+        let mut conn = pool.get().unwrap();
+        let first = create(&mut conn, new_schedule(), None).unwrap().schedule;
+        let mut second_new = new_schedule();
+        second_new.title = "Chemistry";
+        let second = create(&mut conn, second_new, None).unwrap().schedule;
+        let entries = vec![("Alice".to_string(), "A".to_string(), Vec::new())];
+        append_items(&mut conn, first.id, &entries, ItemSource::Manual, None).unwrap();
+        append_items(&mut conn, second.id, &entries, ItemSource::Manual, None).unwrap();
+
+        let first_item = q::current_item(&conn, first.id).unwrap().unwrap();
+        let second_item = q::current_item(&conn, second.id).unwrap().unwrap();
+        q::update_item_date(&conn, first_item.id, date(2027, 1, 1)).unwrap();
+        q::update_item_date(&conn, second_item.id, date(2027, 1, 1)).unwrap();
+
+        assert_eq!(recompute_all_active(&conn).unwrap(), 2);
+        assert_eq!(
+            q::get_item(&conn, first_item.id)
+                .unwrap()
+                .unwrap()
+                .scheduled_date,
+            Some(date(2026, 12, 4))
+        );
+        assert_eq!(
+            q::get_item(&conn, second_item.id)
+                .unwrap()
+                .unwrap()
+                .scheduled_date,
+            Some(date(2026, 12, 4))
+        );
+
+        remove_schedule(&mut conn, second.id, None).unwrap();
+        assert_eq!(recompute_all_active(&conn).unwrap(), 1);
     }
 }

@@ -1,4 +1,4 @@
-use chrono::{LocalResult, NaiveDate, TimeZone, Utc};
+use chrono::{LocalResult, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 
 use crate::db::models::{Item, ItemStatus, Schedule, ScheduleStatus};
@@ -78,7 +78,7 @@ pub fn render_schedule(schedule: &Schedule, items: &[Item]) -> RenderedSchedule 
     lines.push("**Up next**".to_string());
     match current {
         Some(item) => {
-            lines.push(highlight_line(item, tz));
+            lines.push(highlight_line(item, tz, schedule.class_time));
             if let Some(theme) = theme_line(item) {
                 lines.push(theme);
             }
@@ -89,7 +89,7 @@ pub fn render_schedule(schedule: &Schedule, items: &[Item]) -> RenderedSchedule 
     if let Some(item) = next {
         lines.push(String::new());
         lines.push("**After that**".to_string());
-        lines.push(highlight_line(item, tz));
+        lines.push(highlight_line(item, tz, schedule.class_time));
         if let Some(theme) = theme_line(item) {
             lines.push(theme);
         }
@@ -108,7 +108,7 @@ pub fn render_schedule(schedule: &Schedule, items: &[Item]) -> RenderedSchedule 
             .chain(skipped.iter())
             .take(MAX_VISIBLE_ITEMS)
         {
-            let line = schedule_line(item, tz);
+            let line = schedule_line(item, tz, schedule.class_time);
             let extra = 1 + line.chars().count();
             if description.chars().count() + extra > LIST_BUDGET {
                 break;
@@ -149,10 +149,15 @@ pub fn render_schedule(schedule: &Schedule, items: &[Item]) -> RenderedSchedule 
     }
 }
 
-fn highlight_line(item: &Item, tz: Tz) -> String {
+fn highlight_line(item: &Item, tz: Tz, time: NaiveTime) -> String {
     let who = format!("**{}**", display_who(item));
     match item.scheduled_date {
-        Some(date) => format!("{who} · {} · {}", date_ts(date, tz), relative_ts(date, tz)),
+        Some(date) => format!(
+            "{who} · {} · {} · {}",
+            date_ts(date, time, tz),
+            time_ts(date, time, tz),
+            relative_ts(date, time, tz)
+        ),
         None => format!("{who} · *date TBD*"),
     }
 }
@@ -165,10 +170,10 @@ fn theme_line(item: &Item) -> Option<String> {
     }
 }
 
-fn schedule_line(item: &Item, tz: Tz) -> String {
+fn schedule_line(item: &Item, tz: Tz, time: NaiveTime) -> String {
     let date = item
         .scheduled_date
-        .map(|date| date_ts(date, tz))
+        .map(|date| format!("{} · {}", date_ts(date, time, tz), time_ts(date, time, tz)))
         .unwrap_or_else(|| "TBD".to_string());
     let who = format!("**{}**", display_who(item));
     let theme = if item.theme.trim().is_empty() {
@@ -205,8 +210,8 @@ pub(crate) fn escape_markdown(value: &str) -> String {
     escaped
 }
 
-fn unix_at_noon(date: NaiveDate, tz: Tz) -> i64 {
-    let naive = date.and_hms_opt(12, 0, 0).expect("noon is a valid time");
+fn unix_at(date: NaiveDate, time: NaiveTime, tz: Tz) -> i64 {
+    let naive = date.and_time(time);
     match tz.from_local_datetime(&naive) {
         LocalResult::Single(dt) => dt.timestamp(),
         LocalResult::Ambiguous(earliest, _) => earliest.timestamp(),
@@ -214,12 +219,16 @@ fn unix_at_noon(date: NaiveDate, tz: Tz) -> i64 {
     }
 }
 
-pub(crate) fn date_ts(date: NaiveDate, tz: Tz) -> String {
-    format!("<t:{}:d>", unix_at_noon(date, tz))
+pub(crate) fn date_ts(date: NaiveDate, time: NaiveTime, tz: Tz) -> String {
+    format!("<t:{}:d>", unix_at(date, time, tz))
 }
 
-pub(crate) fn relative_ts(date: NaiveDate, tz: Tz) -> String {
-    format!("<t:{}:R>", unix_at_noon(date, tz))
+pub(crate) fn time_ts(date: NaiveDate, time: NaiveTime, tz: Tz) -> String {
+    format!("<t:{}:t>", unix_at(date, time, tz))
+}
+
+pub(crate) fn relative_ts(date: NaiveDate, time: NaiveTime, tz: Tz) -> String {
+    format!("<t:{}:R>", unix_at(date, time, tz))
 }
 
 pub(crate) fn truncate_chars(text: String, max: usize) -> String {
@@ -257,6 +266,7 @@ mod tests {
             title: "Physics".to_string(),
             class_weekday: 1,
             timezone: "UTC".to_string(),
+            class_time: NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
             start_date: date(2026, 1, 5),
             week_offset: 0,
             log_channel_id: None,
@@ -320,10 +330,19 @@ mod tests {
         let description = &rendered.description;
 
         assert!(description.contains("**Up next**"));
-        assert!(description.contains(&format!("**Alice** · {} · {}", ts(d, 'd'), ts(d, 'R'))));
+        assert!(description.contains(&format!(
+            "**Alice** · {} · {} · {}",
+            ts(d, 'd'),
+            ts(d, 't'),
+            ts(d, 'R')
+        )));
         assert!(description.contains("*Waves*"));
         assert!(description.contains("**Schedule**"));
-        assert!(description.contains(&format!("• {} · **Alice** · *Waves*", ts(d, 'd'))));
+        assert!(description.contains(&format!(
+            "• {} · {} · **Alice** · *Waves*",
+            ts(d, 'd'),
+            ts(d, 't')
+        )));
         assert!(!description.contains("**After that**"));
         assert_eq!(rendered.color, COLOR_ACTIVE);
         assert_eq!(rendered.advance_custom_id.as_deref(), Some("advance:7:11"));
@@ -346,14 +365,16 @@ mod tests {
 
         assert!(description.contains("**Up next**"));
         assert!(description.contains(&format!(
-            "**Alice** · {} · {}",
+            "**Alice** · {} · {} · {}",
             ts(first, 'd'),
+            ts(first, 't'),
             ts(first, 'R')
         )));
         assert!(description.contains("**After that**"));
         assert!(description.contains(&format!(
-            "**Bob** · {} · {}",
+            "**Bob** · {} · {} · {}",
             ts(second, 'd'),
+            ts(second, 't'),
             ts(second, 'R')
         )));
         assert_eq!(rendered.advance_custom_id.as_deref(), Some("advance:7:11"));
@@ -388,17 +409,20 @@ mod tests {
         let description = &rendered.description;
 
         assert!(description.contains(&format!(
-            "**Up next**\n**Carol** · {} · {}",
+            "**Up next**\n**Carol** · {} · {} · {}",
             ts(pending_date, 'd'),
+            ts(pending_date, 't'),
             ts(pending_date, 'R')
         )));
         assert!(description.contains(&format!(
-            "[done] {} · **Alice** · *Waves*",
-            ts(done_date, 'd')
+            "[done] {} · {} · **Alice** · *Waves*",
+            ts(done_date, 'd'),
+            ts(done_date, 't')
         )));
         assert!(description.contains(&format!(
-            "~~[skipped] {} · **Bob** · *Optics*~~",
-            ts(skipped_date, 'd')
+            "~~[skipped] {} · {} · **Bob** · *Optics*~~",
+            ts(skipped_date, 'd'),
+            ts(skipped_date, 't')
         )));
 
         let carol = description.find("**Carol**").unwrap();
@@ -434,8 +458,9 @@ mod tests {
 
         assert!(!rendered.description.contains("Ghost"));
         assert!(rendered.description.contains(&format!(
-            "**Alice** · {} · {}",
+            "**Alice** · {} · {} · {}",
             ts(alice_date, 'd'),
+            ts(alice_date, 't'),
             ts(alice_date, 'R')
         )));
         assert_eq!(rendered.advance_custom_id.as_deref(), Some("advance:7:11"));
@@ -449,8 +474,13 @@ mod tests {
         let rendered = render_schedule(&schedule(ScheduleStatus::Active), &items);
         let description = &rendered.description;
 
-        assert!(description.contains(&format!("**Alice** · {} · {}", ts(d, 'd'), ts(d, 'R'))));
-        assert!(description.contains(&format!("• {} · **Alice**", ts(d, 'd'))));
+        assert!(description.contains(&format!(
+            "**Alice** · {} · {} · {}",
+            ts(d, 'd'),
+            ts(d, 't'),
+            ts(d, 'R')
+        )));
+        assert!(description.contains(&format!("• {} · {} · **Alice**", ts(d, 'd'), ts(d, 't'))));
         assert!(!description.contains("**Alice** · *"));
     }
 
@@ -508,6 +538,20 @@ mod tests {
 
         assert!(rendered.description.contains("<t:1767632400:d>"));
         assert!(rendered.description.contains("<t:1767632400:R>"));
+    }
+
+    #[test]
+    fn uses_class_time_for_timestamps() {
+        let mut schedule = schedule(ScheduleStatus::Active);
+        schedule.class_time = NaiveTime::from_hms_opt(8, 30, 0).unwrap();
+        let d = date(2026, 1, 5);
+        let items = [item(11, 0, "Alice", "Waves", Some(d), ItemStatus::Pending)];
+        let unix = d.and_hms_opt(8, 30, 0).unwrap().and_utc().timestamp();
+
+        let rendered = render_schedule(&schedule, &items);
+
+        assert!(rendered.description.contains(&format!("<t:{unix}:t>")));
+        assert!(rendered.description.contains(&format!("<t:{unix}:R>")));
     }
 
     #[test]

@@ -42,7 +42,7 @@ For development, use `cargo run`. No privileged Discord intents are required.
 ## Use
 
 ```
-/schedule create channel:#presentations title:"Physics" class_day:Friday start_date:2026-12-04 timezone:Europe/Berlin
+/schedule create channel:#presentations title:"Physics" class_day:Friday start_date:2026-12-04 start_time:08:00 timezone:Europe/Prague
 /schedule import schedule_id:1 file:<attachment>
 /schedule show schedule_id:1
 /schedule list
@@ -64,11 +64,20 @@ For development, use `cargo run`. No privileged Discord intents are required.
 /test dm item_id:2
 ```
 
-`start_date` must fall on the selected class day. `timezone` is an IANA name
-(default `UTC`) used for Discord timestamps and reminder times. The posted
-schedule has **Done / Advance**, **Skip**, **Previous week**, and **Next week**
-buttons; stale clicks are rejected safely. The week buttons shift every upcoming
-presentation one week earlier or later, which is useful for unexpected days off.
+`start_date` must fall on the selected class day. `start_time` is the class
+start in 24-hour `HH:MM` form (default `08:00`) and is used for the schedule
+timestamps and countdowns. `timezone` is an IANA name (default `UTC`) used for
+those times and reminders. The posted schedule has **Done / Advance**, **Skip**,
+**Previous week**, and **Next week** buttons; stale clicks are rejected safely.
+**Skip** permanently removes the current presentation from the queue without
+messaging or reminding the presenters, so later presenters move up. To postpone
+someone to the end instead, use `/item skip move_to_end:true`. The week buttons
+shift every upcoming presentation one week earlier or later, which is useful
+for unexpected days off.
+
+On startup the bot recalculates dates for all active schedules, so holiday and
+class-time changes also repair existing schedules. Use `/schedule show` to
+re-render a schedule message after the repair.
 
 Dates automatically skip Czech public holidays and the nationwide school
 holidays (summer, Christmas, autumn, mid-year, and Easter). Regional spring

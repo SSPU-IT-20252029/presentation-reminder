@@ -26,6 +26,13 @@ async fn main() -> anyhow::Result<()> {
     let token = config.token.clone();
     let guild_id = config.guild_id;
     let pool = db::init_pool(&config.database_path)?;
+    match pool.get() {
+        Ok(conn) => match domain::schedule::recompute_all_active(&conn) {
+            Ok(count) => tracing::info!(count, "recomputed active schedule dates"),
+            Err(error) => tracing::warn!(%error, "could not recompute active schedule dates"),
+        },
+        Err(error) => tracing::warn!(%error, "could not open database to recompute dates"),
+    }
     let data = Data { pool, config };
 
     let framework = poise::Framework::builder()

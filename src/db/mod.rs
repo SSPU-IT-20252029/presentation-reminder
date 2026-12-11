@@ -10,6 +10,7 @@ pub type Pool = r2d2::Pool<SqliteConnectionManager>;
 
 const MIGRATION: &str = include_str!("../../migrations/0001_init.sql");
 const MIGRATION_2: &str = include_str!("../../migrations/0002_holidays.sql");
+const MIGRATION_3: &str = include_str!("../../migrations/0003_class_time.sql");
 
 pub fn init_pool(path: &Path) -> Result<Pool> {
     if let Some(parent) = path.parent()
@@ -45,15 +46,21 @@ pub fn memory_pool() -> Result<Pool> {
 fn migrate(conn: &rusqlite::Connection) -> Result<()> {
     conn.execute_batch(MIGRATION)?;
 
+    apply_if_missing(conn, 2, MIGRATION_2)?;
+    apply_if_missing(conn, 3, MIGRATION_3)?;
+
+    Ok(())
+}
+
+fn apply_if_missing(conn: &rusqlite::Connection, version: i64, migration: &str) -> Result<()> {
     let applied: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 2)",
-        [],
+        "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+        [version],
         |row| row.get(0),
     )?;
     if !applied {
-        conn.execute_batch(MIGRATION_2)?;
+        conn.execute_batch(migration)?;
     }
-
     Ok(())
 }
 
@@ -97,18 +104,20 @@ mod tests {
             let conn = rusqlite::Connection::open(&path).unwrap();
             conn.execute_batch(MIGRATION).unwrap();
             assert!(!column_exists(&conn, "week_offset"));
+            assert!(!column_exists(&conn, "class_time"));
         }
 
         let pool = init_pool(&path).unwrap();
         {
             let conn = pool.get().unwrap();
             assert!(column_exists(&conn, "week_offset"));
+            assert!(column_exists(&conn, "class_time"));
             let version: i64 = conn
                 .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
                     row.get(0)
                 })
                 .unwrap();
-            assert_eq!(version, 2);
+            assert_eq!(version, 3);
         }
         drop(pool);
 
