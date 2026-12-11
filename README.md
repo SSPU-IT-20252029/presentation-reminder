@@ -48,6 +48,9 @@ For development, use `cargo run`. No privileged Discord intents are required.
 /schedule list
 /schedule remove schedule_id:1
 /schedule restore schedule_id:1
+/schedule holiday add schedule_id:1 date:2027-02-01 end_date:2027-02-05 reason:"jarní prázdniny"
+/schedule holiday list schedule_id:1
+/schedule holiday remove schedule_id:1 date:2027-02-01
 
 /item add schedule_id:1 who:"Alice & Bob" theme:"Rust ownership"
 /item remove item_id:3
@@ -63,8 +66,15 @@ For development, use `cargo run`. No privileged Discord intents are required.
 
 `start_date` must fall on the selected class day. `timezone` is an IANA name
 (default `UTC`) used for Discord timestamps and reminder times. The posted
-schedule has **Done / Advance** and **Skip** buttons; stale clicks are rejected
-safely.
+schedule has **Done / Advance**, **Skip**, **Previous week**, and **Next week**
+buttons; stale clicks are rejected safely. The week buttons shift every upcoming
+presentation one week earlier or later, which is useful for unexpected days off.
+
+Dates automatically skip Czech public holidays and the nationwide school
+holidays (summer, Christmas, autumn, mid-year, and Easter). Regional spring
+holidays and headmaster days differ per school, so add them with
+`/schedule holiday add`; the bot then moves the presentations after those dates
+automatically.
 
 CSV import is semicolon-delimited with a header. The optional `discord_ids`
 column accepts comma-separated user IDs:

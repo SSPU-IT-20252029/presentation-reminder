@@ -4,6 +4,7 @@ use rusqlite::Connection;
 use crate::db::models::{Item, ItemSource, ItemStatus, Schedule, ScheduleStatus};
 use crate::db::queries as q;
 use crate::domain::dates;
+use crate::domain::holidays;
 use crate::error::DomainError;
 
 pub struct NewSchedule<'a> {
@@ -184,6 +185,9 @@ pub fn advance(
         return Err(DomainError::AlreadyAdvanced);
     }
 
+    // The done item's date already includes the current week offset, so the
+    // offset must not be applied again to the items after it.
+    q::set_week_offset(&tx, schedule_id, 0)?;
     recompute_dates(&tx, schedule_id)?;
     q::touch_schedule(&tx, schedule_id)?;
     let detail = format!("Advanced past {}.", current.who);
@@ -492,9 +496,141 @@ pub fn restore_schedule(
     })
 }
 
+pub fn shift_weeks(
+    conn: &mut Connection,
+    schedule_id: i64,
+    delta: i64,
+    actor_id: Option<i64>,
+) -> Result<Outcome, DomainError> {
+    if delta == 0 {
+        return Err(DomainError::InvalidInput(
+            "the week shift cannot be zero".to_string(),
+        ));
+    }
+
+    let tx = conn.transaction()?;
+    let schedule = load_active_schedule(&tx, schedule_id)?;
+    let has_pending = q::get_items(&tx, schedule_id)?
+        .iter()
+        .any(|item| item.status == ItemStatus::Pending);
+    if !has_pending {
+        return Err(DomainError::Conflict(
+            "there are no upcoming presenters to move",
+        ));
+    }
+
+    let new_offset = schedule.week_offset + delta;
+    if new_offset < 0 {
+        return Err(DomainError::Conflict(
+            "the schedule is already at its earliest week",
+        ));
+    }
+
+    q::set_week_offset(&tx, schedule_id, new_offset)?;
+    recompute_dates(&tx, schedule_id)?;
+    q::touch_schedule(&tx, schedule_id)?;
+
+    let weeks = delta.abs();
+    let plural = if weeks == 1 { "" } else { "s" };
+    let direction = if delta > 0 { "later" } else { "earlier" };
+    let detail = format!("Moved all upcoming presentations {weeks} week{plural} {direction}.");
+    q::insert_transition(&tx, schedule_id, None, "weeks_shifted", &detail, actor_id)?;
+    tx.commit()?;
+
+    Ok(Outcome {
+        schedule,
+        item: None,
+        next: q::current_item(conn, schedule_id)?,
+        action: "weeks_shifted",
+        detail,
+    })
+}
+
+pub fn add_holidays(
+    conn: &mut Connection,
+    schedule_id: i64,
+    start: NaiveDate,
+    end: Option<NaiveDate>,
+    reason: &str,
+    actor_id: Option<i64>,
+) -> Result<Outcome, DomainError> {
+    let end = end.unwrap_or(start);
+    if end < start {
+        return Err(DomainError::InvalidInput(
+            "the end date cannot be before the start date".to_string(),
+        ));
+    }
+    let days = (end - start).num_days() + 1;
+    if days > 366 {
+        return Err(DomainError::InvalidInput(
+            "a no-school range cannot be longer than 366 days".to_string(),
+        ));
+    }
+
+    let tx = conn.transaction()?;
+    let schedule = load_active_schedule(&tx, schedule_id)?;
+    let mut date = start;
+    loop {
+        q::insert_schedule_holiday(&tx, schedule_id, date, reason.trim())?;
+        if date == end {
+            break;
+        }
+        date += chrono::Duration::days(1);
+    }
+
+    recompute_dates(&tx, schedule_id)?;
+    q::touch_schedule(&tx, schedule_id)?;
+    let detail = if start == end {
+        format!("Marked {start} as a no-school day.")
+    } else {
+        format!("Marked {start} through {end} as no-school days.")
+    };
+    q::insert_transition(&tx, schedule_id, None, "holiday_added", &detail, actor_id)?;
+    tx.commit()?;
+
+    Ok(Outcome {
+        schedule,
+        item: None,
+        next: q::current_item(conn, schedule_id)?,
+        action: "holiday_added",
+        detail,
+    })
+}
+
+pub fn remove_holiday(
+    conn: &mut Connection,
+    schedule_id: i64,
+    date: NaiveDate,
+    actor_id: Option<i64>,
+) -> Result<Outcome, DomainError> {
+    let tx = conn.transaction()?;
+    let schedule = load_active_schedule(&tx, schedule_id)?;
+    let removed = q::delete_schedule_holiday(&tx, schedule_id, date)?;
+    if removed == 0 {
+        return Err(DomainError::Conflict(
+            "that date is not marked as a no-school day",
+        ));
+    }
+
+    recompute_dates(&tx, schedule_id)?;
+    q::touch_schedule(&tx, schedule_id)?;
+    let detail = format!("Removed {date} from the no-school days.");
+    q::insert_transition(&tx, schedule_id, None, "holiday_removed", &detail, actor_id)?;
+    tx.commit()?;
+
+    Ok(Outcome {
+        schedule,
+        item: None,
+        next: q::current_item(conn, schedule_id)?,
+        action: "holiday_removed",
+        detail,
+    })
+}
+
 pub fn recompute_dates(conn: &Connection, schedule_id: i64) -> Result<(), DomainError> {
     let schedule = q::get_schedule(conn, schedule_id)?.ok_or(DomainError::NotFound("schedule"))?;
     let items = q::get_items(conn, schedule_id)?;
+    let custom_holidays = q::list_schedule_holidays(conn, schedule_id)?;
 
     let last_done = items
         .iter()
@@ -502,21 +638,25 @@ pub fn recompute_dates(conn: &Connection, schedule_id: i64) -> Result<(), Domain
         .filter_map(|item| item.scheduled_date)
         .max();
 
-    let anchor = match last_done {
+    let base = match last_done {
         Some(date) => dates::next_after(schedule.class_weekday, date),
         None => schedule.start_date,
     };
+    let base = dates::add_weeks(base, schedule.week_offset);
 
-    for (index, item) in items
+    let mut next_date =
+        holidays::next_school_day_on_or_after(schedule.class_weekday, base, &custom_holidays);
+
+    for item in items
         .iter()
         .filter(|item| item.status == ItemStatus::Pending)
-        .enumerate()
     {
-        let date = dates::add_weeks(anchor, index as i64);
-        if item.scheduled_date != Some(date) {
+        if item.scheduled_date != Some(next_date) {
             q::clear_reminder_deliveries(conn, item.id)?;
-            q::update_item_date(conn, item.id, date)?;
+            q::update_item_date(conn, item.id, next_date)?;
         }
+        next_date =
+            holidays::next_school_day_after(schedule.class_weekday, next_date, &custom_holidays);
     }
 
     Ok(())
@@ -766,7 +906,7 @@ mod tests {
         assert_eq!(by_who("Bob").scheduled_date, Some(date(2026, 12, 4)));
         assert_eq!(by_who("Carol").scheduled_date, Some(date(2026, 12, 11)));
         assert_eq!(by_who("Alice").scheduled_date, Some(date(2026, 12, 18)));
-        assert_eq!(by_who("Dave").scheduled_date, Some(date(2026, 12, 25)));
+        assert_eq!(by_who("Dave").scheduled_date, Some(date(2027, 1, 8)));
 
         let dave = items(&conn, schedule.id)
             .into_iter()
@@ -778,7 +918,7 @@ mod tests {
         assert_eq!(by_who("Dave").scheduled_date, Some(date(2026, 12, 4)));
         assert_eq!(by_who("Bob").scheduled_date, Some(date(2026, 12, 11)));
         assert_eq!(by_who("Carol").scheduled_date, Some(date(2026, 12, 18)));
-        assert_eq!(by_who("Alice").scheduled_date, Some(date(2026, 12, 25)));
+        assert_eq!(by_who("Alice").scheduled_date, Some(date(2027, 1, 8)));
     }
 
     #[test]
@@ -853,5 +993,107 @@ mod tests {
             q::toggle_item_mute(&conn, items[1].id, 8).unwrap(),
             Some(true)
         );
+    }
+
+    #[test]
+    fn christmas_and_new_year_are_skipped() {
+        let pool = pool();
+        let mut conn = pool.get().unwrap();
+        let mut new = new_schedule();
+        new.start_date = date(2026, 12, 18);
+        let schedule = create(&mut conn, new, Some(9)).unwrap().schedule;
+        let entries = vec![
+            ("Alice".to_string(), "A".to_string(), Vec::new()),
+            ("Bob".to_string(), "B".to_string(), Vec::new()),
+            ("Carol".to_string(), "C".to_string(), Vec::new()),
+        ];
+        append_items(&mut conn, schedule.id, &entries, ItemSource::Manual, None).unwrap();
+
+        let items = items(&conn, schedule.id);
+        assert_eq!(items[0].scheduled_date, Some(date(2026, 12, 18)));
+        assert_eq!(items[1].scheduled_date, Some(date(2027, 1, 8)));
+        assert_eq!(items[2].scheduled_date, Some(date(2027, 1, 15)));
+    }
+
+    #[test]
+    fn custom_holidays_are_skipped_and_restored() {
+        let pool = pool();
+        let schedule = seeded(&pool, &[("Alice", "A"), ("Bob", "B"), ("Carol", "C")]);
+        let mut conn = pool.get().unwrap();
+
+        add_holidays(
+            &mut conn,
+            schedule.id,
+            date(2026, 12, 11),
+            None,
+            "test",
+            None,
+        )
+        .unwrap();
+        let after_add = items(&conn, schedule.id);
+        let by_who = |who: &str| after_add.iter().find(|item| item.who == who).unwrap();
+        assert_eq!(by_who("Alice").scheduled_date, Some(date(2026, 12, 4)));
+        assert_eq!(by_who("Bob").scheduled_date, Some(date(2026, 12, 18)));
+        assert_eq!(by_who("Carol").scheduled_date, Some(date(2027, 1, 8)));
+
+        remove_holiday(&mut conn, schedule.id, date(2026, 12, 11), None).unwrap();
+        let after_remove = items(&conn, schedule.id);
+        let by_who = |who: &str| after_remove.iter().find(|item| item.who == who).unwrap();
+        assert_eq!(by_who("Bob").scheduled_date, Some(date(2026, 12, 11)));
+        assert_eq!(by_who("Carol").scheduled_date, Some(date(2026, 12, 18)));
+    }
+
+    #[test]
+    fn shifting_weeks_moves_every_upcoming_presentation() {
+        let pool = pool();
+        let schedule = seeded(&pool, &[("Alice", "A"), ("Bob", "B"), ("Carol", "C")]);
+        let mut conn = pool.get().unwrap();
+
+        shift_weeks(&mut conn, schedule.id, 1, None).unwrap();
+        let shifted = items(&conn, schedule.id);
+        assert_eq!(shifted[0].scheduled_date, Some(date(2026, 12, 11)));
+        assert_eq!(shifted[1].scheduled_date, Some(date(2026, 12, 18)));
+        assert_eq!(shifted[2].scheduled_date, Some(date(2027, 1, 8)));
+
+        shift_weeks(&mut conn, schedule.id, -1, None).unwrap();
+        let restored = items(&conn, schedule.id);
+        assert_eq!(restored[0].scheduled_date, Some(date(2026, 12, 4)));
+        assert_eq!(restored[1].scheduled_date, Some(date(2026, 12, 11)));
+        assert_eq!(restored[2].scheduled_date, Some(date(2026, 12, 18)));
+
+        let error = shift_weeks(&mut conn, schedule.id, -1, None).unwrap_err();
+        assert!(matches!(error, DomainError::Conflict(_)));
+    }
+
+    #[test]
+    fn advancing_after_a_shift_does_not_shift_twice() {
+        let pool = pool();
+        let schedule = seeded(&pool, &[("Alice", "A"), ("Bob", "B")]);
+        let mut conn = pool.get().unwrap();
+
+        shift_weeks(&mut conn, schedule.id, 1, None).unwrap();
+        let current = q::current_item(&conn, schedule.id).unwrap().unwrap();
+        assert_eq!(current.scheduled_date, Some(date(2026, 12, 11)));
+
+        advance(&mut conn, schedule.id, current.id, None).unwrap();
+        let bob = items(&conn, schedule.id)
+            .into_iter()
+            .find(|item| item.who == "Bob")
+            .unwrap();
+        assert_eq!(bob.scheduled_date, Some(date(2026, 12, 18)));
+    }
+
+    #[test]
+    fn start_date_on_a_public_holiday_is_skipped() {
+        let pool = pool();
+        let mut conn = pool.get().unwrap();
+        let mut new = new_schedule();
+        new.start_date = date(2026, 12, 25);
+        let schedule = create(&mut conn, new, None).unwrap().schedule;
+        let entries = vec![("Alice".to_string(), "A".to_string(), Vec::new())];
+        append_items(&mut conn, schedule.id, &entries, ItemSource::Manual, None).unwrap();
+
+        let items = items(&conn, schedule.id);
+        assert_eq!(items[0].scheduled_date, Some(date(2027, 1, 8)));
     }
 }

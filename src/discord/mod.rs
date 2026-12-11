@@ -33,11 +33,29 @@ pub fn build_message(
         );
     }
 
-    let components = if buttons.is_empty() {
-        Vec::new()
-    } else {
-        vec![serenity::CreateActionRow::Buttons(buttons)]
-    };
+    let mut week_buttons = Vec::new();
+    if let Some(custom_id) = &rendered.prev_week_custom_id {
+        week_buttons.push(
+            serenity::CreateButton::new(custom_id.clone())
+                .label("Previous week")
+                .style(serenity::ButtonStyle::Secondary),
+        );
+    }
+    if let Some(custom_id) = &rendered.next_week_custom_id {
+        week_buttons.push(
+            serenity::CreateButton::new(custom_id.clone())
+                .label("Next week")
+                .style(serenity::ButtonStyle::Secondary),
+        );
+    }
+
+    let mut components = Vec::new();
+    if !buttons.is_empty() {
+        components.push(serenity::CreateActionRow::Buttons(buttons));
+    }
+    if !week_buttons.is_empty() {
+        components.push(serenity::CreateActionRow::Buttons(week_buttons));
+    }
 
     (embed, components)
 }

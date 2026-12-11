@@ -19,7 +19,8 @@ pub type Context<'a> = poise::Context<'a, Data, Error>;
         "show",
         "list",
         "schedule_remove",
-        "schedule_restore"
+        "schedule_restore",
+        "holiday"
     )
 )]
 /// Manage presentation schedules.
@@ -306,6 +307,127 @@ pub async fn schedule_restore(
     )
     .await;
     ack(ctx, format!("Restored schedule #{schedule_id}.")).await
+}
+
+#[poise::command(
+    slash_command,
+    subcommands("holiday_add", "holiday_remove", "holiday_list")
+)]
+/// Manage additional no-school days for a schedule.
+pub async fn holiday(_ctx: Context<'_>) -> Result<(), Error> {
+    Ok(())
+}
+
+#[poise::command(slash_command, rename = "add")]
+/// Mark one date, or a whole range, as a no-school day.
+pub async fn holiday_add(
+    ctx: Context<'_>,
+    #[description = "Schedule ID"] schedule_id: i64,
+    #[description = "First no-school date (YYYY-MM-DD)"] date: String,
+    #[description = "Last no-school date (YYYY-MM-DD); omit for a single day"] end_date: Option<
+        String,
+    >,
+    #[description = "Optional label, e.g. jarní prázdniny"] reason: Option<String>,
+) -> Result<(), Error> {
+    ensure_admin(ctx).await?;
+    let guild = guild_id(ctx)?;
+    let start = parse_date(&date)?;
+    let end = match end_date {
+        Some(value) => Some(parse_date(&value)?),
+        None => None,
+    };
+    ctx.defer_ephemeral().await?;
+
+    let actor = actor_id(ctx);
+    let outcome = {
+        let mut conn = ctx.data().pool.get()?;
+        ensure_schedule_in_guild(&conn, schedule_id, guild)?;
+        domain_schedule::add_holidays(
+            &mut conn,
+            schedule_id,
+            start,
+            end,
+            reason.as_deref().unwrap_or(""),
+            actor,
+        )?
+    };
+
+    sync_schedule(ctx.http(), &ctx.data().pool, schedule_id).await?;
+    audit::log_outcome(
+        ctx.http(),
+        &ctx.data().pool,
+        &ctx.data().config,
+        &outcome,
+        actor,
+    )
+    .await;
+    ack(ctx, outcome.detail.clone()).await
+}
+
+#[poise::command(slash_command, rename = "remove")]
+/// Remove a date from a schedule's custom no-school days.
+pub async fn holiday_remove(
+    ctx: Context<'_>,
+    #[description = "Schedule ID"] schedule_id: i64,
+    #[description = "No-school date to remove (YYYY-MM-DD)"] date: String,
+) -> Result<(), Error> {
+    ensure_admin(ctx).await?;
+    let guild = guild_id(ctx)?;
+    let date = parse_date(&date)?;
+    ctx.defer_ephemeral().await?;
+
+    let actor = actor_id(ctx);
+    let outcome = {
+        let mut conn = ctx.data().pool.get()?;
+        ensure_schedule_in_guild(&conn, schedule_id, guild)?;
+        domain_schedule::remove_holiday(&mut conn, schedule_id, date, actor)?
+    };
+
+    sync_schedule(ctx.http(), &ctx.data().pool, schedule_id).await?;
+    audit::log_outcome(
+        ctx.http(),
+        &ctx.data().pool,
+        &ctx.data().config,
+        &outcome,
+        actor,
+    )
+    .await;
+    ack(ctx, outcome.detail.clone()).await
+}
+
+#[poise::command(slash_command, rename = "list")]
+/// List a schedule's custom no-school days.
+pub async fn holiday_list(
+    ctx: Context<'_>,
+    #[description = "Schedule ID"] schedule_id: i64,
+) -> Result<(), Error> {
+    let guild = guild_id(ctx)?;
+
+    let text = {
+        let conn = ctx.data().pool.get()?;
+        ensure_schedule_in_guild(&conn, schedule_id, guild)?;
+        let entries = q::list_schedule_holiday_entries(&conn, schedule_id)?;
+        if entries.is_empty() {
+            format!("Schedule #{schedule_id} has no custom no-school days.")
+        } else {
+            let mut lines = vec![format!(
+                "Custom no-school days for schedule #{schedule_id}:"
+            )];
+            for (date, reason) in entries.iter().take(50) {
+                if reason.trim().is_empty() {
+                    lines.push(format!("• {date}"));
+                } else {
+                    lines.push(format!("• {date} — {reason}"));
+                }
+            }
+            if entries.len() > 50 {
+                lines.push(format!("+{} more", entries.len() - 50));
+            }
+            lines.join("\n")
+        }
+    };
+
+    ack(ctx, text).await
 }
 
 #[poise::command(

@@ -248,9 +248,11 @@ Rules:
 - Caps: at most 20 list rows; `who` and `theme` are clamped to 160 characters;
   the description is capped at 3999 characters. When rows remain, append
   `+N more`. Append the summary counts whenever the list is non-empty.
-- Buttons are unchanged: `advance:<schedule_id>:<item_id>` and
+- Buttons: `advance:<schedule_id>:<item_id>` and
   `skip:<schedule_id>:<item_id>`, where `item_id` is the current pending item.
-  Stale clicks are rejected by the domain layer.
+  A second row contains `shift:<schedule_id>:1` (Next week) and
+  `shift:<schedule_id>:-1` (Previous week); they shift every upcoming
+  presentation by one week. Stale clicks are rejected by the domain layer.
 
 After any mutation: `render -> channel.edit_message(message_id)`. If editing
 fails, re-post and store the new `message_id`.
@@ -271,6 +273,9 @@ Group commands under `/schedule`, `/item`, `/config`, and `/test`.
 | `/schedule list [channel]` | List tracked schedules with IDs and status. |
 | `/schedule remove schedule_id` | Soft-delete and delete/revoke the Discord message. |
 | `/schedule restore schedule_id` | Restore and re-post the message. |
+| `/schedule holiday add schedule_id date [end_date] [reason]` | Mark custom no-school days (for example regional spring holidays). |
+| `/schedule holiday remove schedule_id date` | Remove a custom no-school day. |
+| `/schedule holiday list schedule_id` | List custom no-school days. |
 | `/item add schedule_id who theme` | Append one manual entry. |
 | `/item remove item_id` | Soft-delete one entry. |
 | `/item restore item_id` | Restore one entry to its original position. |
@@ -402,24 +407,32 @@ skips, removals, and restores from creating date collisions.
 
 - `class_weekday`: ISO weekday of the recurring class (`1=Mon .. 7=Sun`).
 - `start_date`: ISO date of the first session; must match `class_weekday`.
+- `week_offset`: manual whole-week shift adjusted by the Prev/Next buttons.
 - Anchor: the date from which pending dates are laid out.
-  - If any item is `done`, anchor = `done_at` date's next class occurrence + 7d.
+  - If any item is `done`, anchor = `done_at` date's next class occurrence.
   - Otherwise anchor = `start_date`.
-- Each `pending` item in `position` order receives `anchor + 7d * index`.
+  - Then add `week_offset` weeks.
+- Each `pending` item in `position` order receives the next school session,
+  skipping Czech public holidays, nationwide school holidays, and any custom
+  no-school dates stored for the schedule. Regional spring holidays are custom
+  dates because their week depends on the school's district.
 
 ### 7.2 `recompute_dates(schedule_id)`
 
 ```text
-load schedule and its items ordered by position
-base = start_date
+load schedule, its items ordered by position, and its custom holidays
+base = start_date + week_offset weeks
 if exists last done item with scheduled_date:
-    base = next_occurrence(last_done_date + 7 days)
-i = 0
+    base = next_occurrence(last_done_date) + week_offset weeks
+cursor = first school session on or after base
 for item in items where status = 'pending' (position order):
-    item.scheduled_date = base + 7*i days
-    i += 1
+    item.scheduled_date = cursor
+    cursor = next school session after cursor
 persist changed dates in one transaction
 ```
+
+After an `advance`, `week_offset` is reset to 0 because the done item's date
+already contains the shift.
 
 Only `pending` items get future dates. `done` items retain their historical
 date. `skipped` items keep the date they were skipped from, for the audit trail.

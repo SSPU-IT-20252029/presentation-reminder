@@ -29,6 +29,18 @@ pub async fn handle(
         return handle_mute(http, data, component, item_id).await;
     }
 
+    if action == "shift" {
+        let schedule_id = parts.next().and_then(|value| value.parse::<i64>().ok());
+        let delta = parts.next().and_then(|value| value.parse::<i64>().ok());
+        if parts.next().is_some() {
+            return Ok(());
+        }
+        let (Some(schedule_id), Some(delta)) = (schedule_id, delta) else {
+            return Ok(());
+        };
+        return handle_shift(http, data, component, schedule_id, delta).await;
+    }
+
     let schedule_id = parts.next().and_then(|value| value.parse::<i64>().ok());
     let item_id = parts.next().and_then(|value| value.parse::<i64>().ok());
 
@@ -79,6 +91,55 @@ pub async fn handle(
             let mut message = success_message(&outcome);
             if let Err(error) = sync_schedule(http, &data.pool, outcome.schedule.id).await {
                 tracing::error!(%error, "failed to sync schedule message after button");
+                message.push_str(&format!(
+                    "\nI could not update the schedule message: {error}"
+                ));
+            }
+            audit::log_outcome(http, &data.pool, &data.config, &outcome, actor).await;
+            reply(component, http, &message).await?;
+        }
+        Err(error) => {
+            reply(component, http, &error.user_message()).await?;
+        }
+    }
+
+    Ok(())
+}
+
+async fn handle_shift(
+    http: &serenity::Http,
+    data: &Data,
+    component: &serenity::ComponentInteraction,
+    schedule_id: i64,
+    delta: i64,
+) -> Result<(), Error> {
+    let authorized = {
+        let conn = data.pool.get()?;
+        match q::get_schedule(&conn, schedule_id)? {
+            Some(schedule) => {
+                component.guild_id.map(|id| id.get() as i64) == Some(schedule.guild_id)
+            }
+            None => false,
+        }
+    };
+    if !authorized {
+        respond(component, http, "This button no longer matches a schedule.").await?;
+        return Ok(());
+    }
+
+    defer(component, http).await?;
+
+    let actor = Some(component.user.id.get() as i64);
+    let result = {
+        let mut conn = data.pool.get()?;
+        domain_schedule::shift_weeks(&mut conn, schedule_id, delta, actor)
+    };
+
+    match result {
+        Ok(outcome) => {
+            let mut message = success_message(&outcome);
+            if let Err(error) = sync_schedule(http, &data.pool, outcome.schedule.id).await {
+                tracing::error!(%error, "failed to sync schedule message after week shift");
                 message.push_str(&format!(
                     "\nI could not update the schedule message: {error}"
                 ));

@@ -46,6 +46,7 @@ fn map_schedule(row: &Row<'_>) -> SqlResult<Schedule> {
         class_weekday: row.get::<_, i64>("class_weekday")? as u32,
         timezone: row.get("timezone")?,
         start_date,
+        week_offset: row.get("week_offset")?,
         log_channel_id: row.get("log_channel_id")?,
         status: ScheduleStatus::parse(&status),
         created_at: parse_timestamp(&created),
@@ -176,6 +177,82 @@ pub fn touch_schedule(conn: &Connection, id: i64) -> SqlResult<()> {
         params![id, now_string()],
     )?;
     Ok(())
+}
+
+pub fn set_week_offset(conn: &Connection, id: i64, offset: i64) -> SqlResult<()> {
+    conn.execute(
+        "UPDATE schedule_messages
+            SET week_offset = ?2, updated_at = ?3
+          WHERE id = ?1",
+        params![id, offset, now_string()],
+    )?;
+    Ok(())
+}
+
+pub fn list_schedule_holidays(conn: &Connection, schedule_id: i64) -> SqlResult<Vec<NaiveDate>> {
+    let mut stmt = conn.prepare(
+        "SELECT date FROM schedule_holidays
+          WHERE schedule_id = ?1
+          ORDER BY date",
+    )?;
+    let rows = stmt.query_map([schedule_id], |row| {
+        let value: String = row.get(0)?;
+        Ok(parse_date(&value))
+    })?;
+    rows.filter_map(|row| match row {
+        Ok(Some(date)) => Some(Ok(date)),
+        Ok(None) => None,
+        Err(error) => Some(Err(error)),
+    })
+    .collect()
+}
+
+pub fn list_schedule_holiday_entries(
+    conn: &Connection,
+    schedule_id: i64,
+) -> SqlResult<Vec<(NaiveDate, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT date, reason FROM schedule_holidays
+          WHERE schedule_id = ?1
+          ORDER BY date",
+    )?;
+    let rows = stmt.query_map([schedule_id], |row| {
+        let value: String = row.get(0)?;
+        let reason: String = row.get(1)?;
+        Ok((parse_date(&value), reason))
+    })?;
+    rows.filter_map(|row| match row {
+        Ok((Some(date), reason)) => Some(Ok((date, reason))),
+        Ok((None, _)) => None,
+        Err(error) => Some(Err(error)),
+    })
+    .collect()
+}
+
+pub fn insert_schedule_holiday(
+    conn: &Connection,
+    schedule_id: i64,
+    date: NaiveDate,
+    reason: &str,
+) -> SqlResult<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO schedule_holidays
+            (schedule_id, date, reason, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![schedule_id, date_string(date), reason, now_string()],
+    )?;
+    Ok(())
+}
+
+pub fn delete_schedule_holiday(
+    conn: &Connection,
+    schedule_id: i64,
+    date: NaiveDate,
+) -> SqlResult<usize> {
+    conn.execute(
+        "DELETE FROM schedule_holidays WHERE schedule_id = ?1 AND date = ?2",
+        params![schedule_id, date_string(date)],
+    )
 }
 
 pub fn get_items(conn: &Connection, schedule_id: i64) -> SqlResult<Vec<Item>> {

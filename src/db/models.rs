@@ -83,6 +83,7 @@ pub struct Schedule {
     pub class_weekday: u32,
     pub timezone: String,
     pub start_date: NaiveDate,
+    pub week_offset: i64,
     pub log_channel_id: Option<i64>,
     pub status: ScheduleStatus,
     pub created_at: DateTime<Utc>,
