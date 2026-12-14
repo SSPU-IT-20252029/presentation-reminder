@@ -78,6 +78,9 @@ pub async fn handle(
         let mut conn = data.pool.get()?;
         match action {
             "advance" => domain_schedule::advance(&mut conn, _schedule_id, item_id, actor),
+            "nextdone" => {
+                domain_schedule::mark_next_presented(&mut conn, _schedule_id, item_id, actor)
+            }
             "skip" => domain_schedule::skip(&mut conn, item_id, false, actor),
             _ => {
                 reply(component, http, "Unknown button action.").await?;

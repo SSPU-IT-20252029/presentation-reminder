@@ -251,10 +251,11 @@ Rules:
 - Caps: at most 20 list rows; `who` and `theme` are clamped to 160 characters;
   the description is capped at 3999 characters. When rows remain, append
   `+N more`. Append the summary counts whenever the list is non-empty.
-- Buttons: `advance:<schedule_id>:<item_id>` and
-  `skip:<schedule_id>:<item_id>`, where `item_id` is the current pending item.
-  A second row contains `shift:<schedule_id>:1` (Next week) and
-  `shift:<schedule_id>:-1` (Previous week); they shift every upcoming
+- Buttons: `advance:<schedule_id>:<item_id>`,
+  `nextdone:<schedule_id>:<item_id>`, and `skip:<schedule_id>:<item_id>`, where
+  `item_id` is the current pending item. `nextdone` is shown only when a second
+  pending item exists. A second row contains `shift:<schedule_id>:1` (Next week)
+  and `shift:<schedule_id>:-1` (Previous week); they shift every upcoming
   presentation by one week. Stale clicks are rejected by the domain layer.
 
 After any mutation: `render -> channel.edit_message(message_id)`. If editing
@@ -279,6 +280,7 @@ Group commands under `/schedule`, `/item`, `/config`, and `/test`.
 | `/schedule holiday add schedule_id date [end_date] [reason]` | Mark custom no-school days (for example regional spring holidays). |
 | `/schedule holiday remove schedule_id date` | Remove a custom no-school day. |
 | `/schedule holiday list schedule_id` | List custom no-school days. |
+| `/item list schedule_id` | List all entries with IDs, dates, and statuses (ephemeral). |
 | `/item add schedule_id who theme` | Append one manual entry. |
 | `/item remove item_id` | Soft-delete one entry. |
 | `/item restore item_id` | Restore one entry to its original position. |
@@ -331,10 +333,15 @@ clicking simultaneously safe: exactly one update wins. The stale-button check
 additionally protects after a restart when `item_id` no longer matches.
 
 The button is usable by anyone who can see the channel; no confirmations, no
-modals. A second "Skip" button uses `skip:<schedule_id>:<item_id>` and marks the
-current item `skipped` without moving it to the end, so the queue does not
-rotate. Skipped items are not pinged or reminded again. `/item skip` defaults to
-the same permanent skip; pass `move_to_end:true` to defer someone instead.
+modals. A "Next presented" button uses `nextdone:<schedule_id>:<item_id>` for
+the case where the current presenter is absent and the next presenter covers
+the slot. It marks the next pending item done on the current item's date, resets
+`week_offset`, and recomputes dates so the current item moves into the next
+presenter's old date while everyone after them keeps their dates. A "Skip"
+button uses `skip:<schedule_id>:<item_id>` and marks the current item `skipped`
+without moving it to the end, so the queue does not rotate. Skipped items are
+not pinged or reminded again. `/item skip` defaults to the same permanent skip;
+pass `move_to_end:true` to defer someone instead.
 
 Reminder DMs carry one `mute:<item_id>` button. Clicking it toggles
 `presentation_mentions.muted` for the clicking user and that item only. The

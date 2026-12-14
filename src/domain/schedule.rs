@@ -213,6 +213,72 @@ pub fn advance(
     })
 }
 
+pub fn mark_next_presented(
+    conn: &mut Connection,
+    schedule_id: i64,
+    expected_item_id: i64,
+    actor_id: Option<i64>,
+) -> Result<Outcome, DomainError> {
+    let tx = conn.transaction()?;
+    let schedule = load_active_schedule(&tx, schedule_id)?;
+    let pending: Vec<Item> = q::get_items(&tx, schedule_id)?
+        .into_iter()
+        .filter(|item| item.status == ItemStatus::Pending)
+        .collect();
+    let current = pending.first().ok_or(DomainError::Conflict(
+        "there are no presenters left in this schedule",
+    ))?;
+    if current.id != expected_item_id {
+        return Err(DomainError::AlreadyAdvanced);
+    }
+    let next = pending.get(1).ok_or(DomainError::Conflict(
+        "there is no next presenter to mark as done",
+    ))?;
+    let slot_date = current.scheduled_date.ok_or(DomainError::Conflict(
+        "the current presentation has no date",
+    ))?;
+
+    let changed = q::mark_done_at(&tx, next.id, slot_date, Utc::now())?;
+    if changed == 0 {
+        return Err(DomainError::AlreadyAdvanced);
+    }
+
+    // The done item's date includes the current week offset, so the offset must
+    // not be applied again to the presenter moving into the next slot.
+    q::set_week_offset(&tx, schedule_id, 0)?;
+    recompute_dates(&tx, schedule_id)?;
+    q::touch_schedule(&tx, schedule_id)?;
+
+    let moved = q::get_item(&tx, current.id)?;
+    let detail = match moved.and_then(|item| item.scheduled_date) {
+        Some(date) => format!(
+            "Marked {} as done in the current slot; {} moved to {}.",
+            next.who, current.who, date
+        ),
+        None => format!(
+            "Marked {} as done in the current slot; {} moved to the next session.",
+            next.who, current.who
+        ),
+    };
+    q::insert_transition(
+        &tx,
+        schedule_id,
+        Some(next.id),
+        "next_presented",
+        &detail,
+        actor_id,
+    )?;
+    tx.commit()?;
+
+    Ok(Outcome {
+        schedule,
+        item: q::get_item(conn, next.id)?,
+        next: q::current_item(conn, schedule_id)?,
+        action: "next_presented",
+        detail,
+    })
+}
+
 pub fn skip(
     conn: &mut Connection,
     item_id: i64,
@@ -785,6 +851,47 @@ mod tests {
         let outcome = advance(&mut conn, schedule.id, current.id, None).unwrap();
         assert!(outcome.next.is_none());
         assert!(q::current_item(&conn, schedule.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn next_presented_marks_next_done_and_moves_current_up() {
+        let pool = pool();
+        let schedule = seeded(&pool, &[("Alice", "A"), ("Bob", "B"), ("Carol", "C")]);
+        let mut conn = pool.get().unwrap();
+        let alice = q::current_item(&conn, schedule.id).unwrap().unwrap();
+
+        let outcome = mark_next_presented(&mut conn, schedule.id, alice.id, Some(9)).unwrap();
+        let done = outcome.item.as_ref().unwrap();
+        assert_eq!(done.who, "Bob");
+        assert_eq!(done.status, ItemStatus::Done);
+        assert_eq!(done.scheduled_date, Some(date(2026, 12, 4)));
+        assert_eq!(outcome.next.unwrap().who, "Alice");
+
+        let items = items(&conn, schedule.id);
+        let by_who = |who: &str| items.iter().find(|item| item.who == who).unwrap();
+        assert_eq!(by_who("Alice").status, ItemStatus::Pending);
+        assert_eq!(by_who("Alice").scheduled_date, Some(date(2026, 12, 11)));
+        assert_eq!(by_who("Carol").scheduled_date, Some(date(2026, 12, 18)));
+    }
+
+    #[test]
+    fn next_presented_resets_the_week_offset() {
+        let pool = pool();
+        let schedule = seeded(&pool, &[("Alice", "A"), ("Bob", "B")]);
+        let mut conn = pool.get().unwrap();
+        shift_weeks(&mut conn, schedule.id, 1, None).unwrap();
+        let alice = q::current_item(&conn, schedule.id).unwrap().unwrap();
+        assert_eq!(alice.scheduled_date, Some(date(2026, 12, 11)));
+
+        mark_next_presented(&mut conn, schedule.id, alice.id, None).unwrap();
+
+        let schedule = q::get_schedule(&conn, schedule.id).unwrap().unwrap();
+        assert_eq!(schedule.week_offset, 0);
+        let items = items(&conn, schedule.id);
+        let by_who = |who: &str| items.iter().find(|item| item.who == who).unwrap();
+        assert_eq!(by_who("Bob").status, ItemStatus::Done);
+        assert_eq!(by_who("Bob").scheduled_date, Some(date(2026, 12, 11)));
+        assert_eq!(by_who("Alice").scheduled_date, Some(date(2026, 12, 18)));
     }
 
     #[test]

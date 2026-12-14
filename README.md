@@ -52,6 +52,7 @@ For development, use `cargo run`. No privileged Discord intents are required.
 /schedule holiday list schedule_id:1
 /schedule holiday remove schedule_id:1 date:2027-02-01
 
+/item list schedule_id:1
 /item add schedule_id:1 who:"Alice & Bob" theme:"Rust ownership"
 /item remove item_id:3
 /item restore item_id:3
@@ -64,16 +65,22 @@ For development, use `cargo run`. No privileged Discord intents are required.
 /test dm item_id:2
 ```
 
+Use `/item list schedule_id:1` to look up the item IDs required by the other
+`/item` and `/test` commands.
+
 `start_date` must fall on the selected class day. `start_time` is the class
 start in 24-hour `HH:MM` form (default `08:00`) and is used for the schedule
 timestamps and countdowns. `timezone` is an IANA name (default `UTC`) used for
-those times and reminders. The posted schedule has **Done / Advance**, **Skip**,
-**Previous week**, and **Next week** buttons; stale clicks are rejected safely.
-**Skip** permanently removes the current presentation from the queue without
-messaging or reminding the presenters, so later presenters move up. To postpone
-someone to the end instead, use `/item skip move_to_end:true`. The week buttons
-shift every upcoming presentation one week earlier or later, which is useful
-for unexpected days off.
+those times and reminders. The posted schedule has **Done / Advance**, **Next
+presented**, **Skip**, **Previous week**, and **Next week** buttons; stale clicks
+are rejected safely. **Next presented** is for an absent presenter: the next
+presenter is marked done in the current slot and the absent presenter moves into
+their slot, so the rest of the queue keeps its dates. **Skip** permanently
+removes the current presentation from the queue without messaging or reminding
+the presenters, so later presenters move up. To postpone someone to the end
+instead, use `/item skip move_to_end:true`. The week buttons shift every
+upcoming presentation one week earlier or later, which is useful for unexpected
+days off.
 
 On startup the bot recalculates dates for all active schedules, so holiday and
 class-time changes also repair existing schedules. Use `/schedule show` to

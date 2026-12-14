@@ -23,6 +23,7 @@ pub struct RenderedSchedule {
     pub advance_custom_id: Option<String>,
     pub advance_label: String,
     pub skip_custom_id: Option<String>,
+    pub next_presented_custom_id: Option<String>,
     pub next_week_custom_id: Option<String>,
     pub prev_week_custom_id: Option<String>,
 }
@@ -66,6 +67,11 @@ pub fn render_schedule(schedule: &Schedule, items: &[Item]) -> RenderedSchedule 
 
     let advance_custom_id = current.map(|item| format!("advance:{}:{}", schedule.id, item.id));
     let skip_custom_id = current.map(|item| format!("skip:{}:{}", schedule.id, item.id));
+    let next_presented_custom_id = if pending.len() > 1 {
+        current.map(|item| format!("nextdone:{}:{}", schedule.id, item.id))
+    } else {
+        None
+    };
     let next_week_custom_id = current.map(|_| format!("shift:{}:1", schedule.id));
     let prev_week_custom_id = current.map(|_| format!("shift:{}:-1", schedule.id));
 
@@ -144,6 +150,7 @@ pub fn render_schedule(schedule: &Schedule, items: &[Item]) -> RenderedSchedule 
         advance_custom_id,
         advance_label: "Done / Advance".to_string(),
         skip_custom_id,
+        next_presented_custom_id,
         next_week_custom_id,
         prev_week_custom_id,
     }
@@ -316,6 +323,7 @@ mod tests {
         assert_eq!(rendered.color, COLOR_EMPTY);
         assert_eq!(rendered.advance_custom_id, None);
         assert_eq!(rendered.skip_custom_id, None);
+        assert_eq!(rendered.next_presented_custom_id, None);
         assert_eq!(rendered.next_week_custom_id, None);
         assert_eq!(rendered.prev_week_custom_id, None);
         assert_eq!(rendered.advance_label, "Done / Advance");
@@ -347,6 +355,7 @@ mod tests {
         assert_eq!(rendered.color, COLOR_ACTIVE);
         assert_eq!(rendered.advance_custom_id.as_deref(), Some("advance:7:11"));
         assert_eq!(rendered.skip_custom_id.as_deref(), Some("skip:7:11"));
+        assert_eq!(rendered.next_presented_custom_id, None);
         assert_eq!(rendered.next_week_custom_id.as_deref(), Some("shift:7:1"));
         assert_eq!(rendered.prev_week_custom_id.as_deref(), Some("shift:7:-1"));
     }
@@ -378,6 +387,10 @@ mod tests {
             ts(second, 'R')
         )));
         assert_eq!(rendered.advance_custom_id.as_deref(), Some("advance:7:11"));
+        assert_eq!(
+            rendered.next_presented_custom_id.as_deref(),
+            Some("nextdone:7:11")
+        );
     }
 
     #[test]

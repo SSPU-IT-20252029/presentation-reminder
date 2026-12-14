@@ -2,8 +2,9 @@ use chrono::{NaiveDate, NaiveTime};
 use poise::serenity_prelude as serenity;
 
 use crate::data::Data;
-use crate::db::models::ItemSource;
+use crate::db::models::{Item, ItemSource, Schedule};
 use crate::db::queries as q;
+use crate::discord::render::{escape_markdown, truncate_chars};
 use crate::discord::{audit, sync_schedule};
 use crate::domain::{csv_import, schedule as domain_schedule};
 use crate::error::{BotError, DomainError};
@@ -447,6 +448,7 @@ pub async fn holiday_list(
 #[poise::command(
     slash_command,
     subcommands(
+        "item_list",
         "item_add",
         "item_remove",
         "item_restore",
@@ -457,6 +459,79 @@ pub async fn holiday_list(
 /// Manage individual presentation items.
 pub async fn item(_ctx: Context<'_>) -> Result<(), Error> {
     Ok(())
+}
+
+const ITEM_LIST_BUDGET: usize = 1900;
+
+#[poise::command(slash_command, rename = "list")]
+/// List a schedule's items with their IDs, dates, and statuses.
+pub async fn item_list(
+    ctx: Context<'_>,
+    #[description = "Schedule ID"] schedule_id: i64,
+) -> Result<(), Error> {
+    let guild = guild_id(ctx)?;
+
+    let text = {
+        let conn = ctx.data().pool.get()?;
+        ensure_schedule_in_guild(&conn, schedule_id, guild)?;
+        let schedule = q::get_schedule(&conn, schedule_id)?.ok_or_else(|| {
+            DomainError::InvalidInput(format!("schedule #{schedule_id} does not exist"))
+        })?;
+        let items = q::get_items(&conn, schedule_id)?;
+        format_item_list(&schedule, &items)
+    };
+
+    ack(ctx, text).await
+}
+
+fn format_item_list(schedule: &Schedule, items: &[Item]) -> String {
+    if items.is_empty() {
+        return format!("Schedule #{} has no presentation items.", schedule.id);
+    }
+
+    let title = truncate_chars(escape_markdown(schedule.title.trim()), 96);
+    let header = if title.is_empty() {
+        format!("Items for schedule #{}:", schedule.id)
+    } else {
+        format!("Items for schedule #{} — {title}:", schedule.id)
+    };
+    let mut lines = vec![header];
+    let mut used = lines[0].chars().count();
+    let mut omitted = 0;
+
+    for (index, item) in items.iter().enumerate() {
+        let date = item
+            .scheduled_date
+            .map(|date| date.format("%Y-%m-%d").to_string())
+            .unwrap_or_else(|| "TBD".to_string());
+        let who = truncate_chars(escape_markdown(item.who.trim()), 80);
+        let theme = item.theme.trim();
+        let theme = if theme.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", truncate_chars(escape_markdown(theme), 80))
+        };
+        let line = format!(
+            "#{} · {} · {} · {}{}",
+            item.id,
+            item.status.as_str(),
+            date,
+            who,
+            theme
+        );
+        let line_len = line.chars().count();
+        if used + 1 + line_len > ITEM_LIST_BUDGET {
+            omitted = items.len() - index;
+            break;
+        }
+        used += 1 + line_len;
+        lines.push(line);
+    }
+
+    if omitted > 0 {
+        lines.push(format!("… +{omitted} more"));
+    }
+    lines.join("\n")
 }
 
 #[poise::command(slash_command, rename = "add")]

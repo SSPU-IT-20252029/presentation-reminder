@@ -387,6 +387,23 @@ pub fn mark_advanced(conn: &Connection, id: i64, done_at: DateTime<Utc>) -> SqlR
     )
 }
 
+pub fn mark_done_at(
+    conn: &Connection,
+    id: i64,
+    date: NaiveDate,
+    done_at: DateTime<Utc>,
+) -> SqlResult<usize> {
+    conn.execute(
+        "UPDATE presentation_items
+            SET status = 'done',
+                scheduled_date = ?2,
+                done_at = ?3,
+                updated_at = ?3
+          WHERE id = ?1 AND status = 'pending'",
+        params![id, date_string(date), datetime_string(done_at)],
+    )
+}
+
 pub fn insert_transition(
     conn: &Connection,
     schedule_id: i64,

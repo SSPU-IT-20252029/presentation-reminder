@@ -25,6 +25,13 @@ pub fn build_message(
                 .style(serenity::ButtonStyle::Primary),
         );
     }
+    if let Some(custom_id) = &rendered.next_presented_custom_id {
+        buttons.push(
+            serenity::CreateButton::new(custom_id.clone())
+                .label("Next presented")
+                .style(serenity::ButtonStyle::Secondary),
+        );
+    }
     if let Some(custom_id) = &rendered.skip_custom_id {
         buttons.push(
             serenity::CreateButton::new(custom_id.clone())
