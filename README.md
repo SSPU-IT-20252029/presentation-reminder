@@ -82,7 +82,9 @@ presentation from the queue without messaging or reminding the presenters, so
 later presenters move up. To postpone someone to the end instead, use
 `/item skip move_to_end:true`. The week buttons shift every upcoming
 presentation one week earlier or later, which is useful for unexpected days
-off.
+off. When `ADMIN_USER_IDS` is set, only those users (and the server owner) can
+use management buttons; everyone else gets an ephemeral permission error. The
+reminder mute button remains available to presenters.
 
 On startup the bot recalculates dates for all active schedules and refreshes
 their Discord embeds, so holiday and class-time changes also repair existing

@@ -293,9 +293,10 @@ Group commands under `/schedule`, `/item`, `/config`, and `/test`.
 | `/test dm item_id` | Send reminder DMs immediately (admin only). |
 
 `class_day` is a Discord choice parameter, so clients render it as a dropdown
-(Monday through Sunday). Management commands are gated by the optional
-comma-separated `ADMIN_USER_IDS` from config (plus the guild owner). An empty
-list allows everyone. This is intentionally the only permission model; no
+(Monday through Sunday). Management commands and schedule buttons are gated by
+the optional comma-separated `ADMIN_USER_IDS` from config (plus the guild
+owner). An empty list allows everyone. Reminder mute buttons stay available to
+the attached presenters. This is intentionally the only permission model; no
 per-command ACLs.
 
 ### 5.2 Create flow
@@ -335,8 +336,9 @@ The compare-and-set on `status='pending'` makes double-clicks and two users
 clicking simultaneously safe: exactly one update wins. The stale-button check
 additionally protects after a restart when `item_id` no longer matches.
 
-The button is usable by anyone who can see the channel; no confirmations, no
-modals. A "Next presented" button uses `nextdone:<schedule_id>:<item_id>` for
+Management buttons require an allowed admin; everyone else gets an ephemeral
+permission error and nothing executes. There are no confirmations or modals. A
+"Next presented" button uses `nextdone:<schedule_id>:<item_id>` for
 the case where the current presenter is absent and the next presenter covers
 the slot. It marks the next pending item done on the current item's date, resets
 `week_offset`, and recomputes dates so the current item moves into the next

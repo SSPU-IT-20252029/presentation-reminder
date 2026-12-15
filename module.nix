@@ -33,18 +33,14 @@ in
     guildID = lib.mkOption {
       description = "register slash commands to this guild instantly during development";
       type = lib.types.nullOr lib.types.int;
-      example = 123456789012345678;
-    };
-
-    adminRoleID = lib.mkOption {
-      description = "restrict management commands to members with this role";
-      type = lib.types.nullOr lib.types.int;
+      default = null;
       example = 123456789012345678;
     };
 
     defaultLogChannelID = lib.mkOption {
       description = "fallback audit log channel";
       type = lib.types.nullOr lib.types.int;
+      default = null;
       example = 123456789012345678;
     };
 
@@ -60,9 +56,9 @@ in
       reloadIfChanged = true;
 
       script = ''
-        export DISCORD_TOKEN=$(cat ${cfg.discordToken})
+        export DISCORD_TOKEN="$(cat ${cfg.discordToken})"
         ${lib.optionalString (cfg.adminUserIds != null) ''
-          export ADMIN_USER_IDS=$(cat ${cfg.adminUserIds})
+          export ADMIN_USER_IDS="$(cat ${cfg.adminUserIds})"
         ''}
         exec ${cfg.package}/bin/presentation-reminder
       '';
@@ -102,12 +98,16 @@ in
         DevicePolicy = "closed";
       };
 
-      environment = {
-        DATABASE_PATH		= cfg.databasePath;
-        GUILD_ID		= cfg.guildID;
-        ADMIN_ROLE_ID		= cfg.adminRoleID;
-        DEFAULT_LOG_CHANNEL_ID	= cfg.defaultLogChannelID;
-      };
+      environment =
+        {
+          DATABASE_PATH = cfg.databasePath;
+        }
+        // lib.optionalAttrs (cfg.guildID != null) {
+          GUILD_ID = toString cfg.guildID;
+        }
+        // lib.optionalAttrs (cfg.defaultLogChannelID != null) {
+          DEFAULT_LOG_CHANNEL_ID = toString cfg.defaultLogChannelID;
+        };
     };
   };
 }

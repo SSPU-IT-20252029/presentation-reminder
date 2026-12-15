@@ -865,13 +865,7 @@ fn actor_id(ctx: Context<'_>) -> Option<i64> {
 }
 
 async fn ensure_admin(ctx: Context<'_>) -> Result<(), DomainError> {
-    let admin_ids = &ctx.data().config.admin_user_ids;
-    if admin_ids.is_empty() {
-        return Ok(());
-    }
-
-    let author_id = ctx.author().id.get();
-    if admin_ids.contains(&author_id) {
+    if ctx.data().config.is_admin_user(ctx.author().id.get()) {
         return Ok(());
     }
 

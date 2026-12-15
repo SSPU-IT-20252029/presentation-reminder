@@ -18,6 +18,16 @@ pub async fn handle(
     let mut parts = component.data.custom_id.split(':');
     let action = parts.next().unwrap_or_default();
 
+    if is_management_action(action) && !has_admin_access(&framework, component, data) {
+        respond(
+            component,
+            http,
+            "You do not have permission to manage schedules.",
+        )
+        .await?;
+        return Ok(());
+    }
+
     if action == "mute" {
         let item_id = parts.next().and_then(|value| value.parse::<i64>().ok());
         if parts.next().is_some() {
@@ -275,6 +285,25 @@ async fn reply(
         )
         .await?;
     Ok(())
+}
+
+fn is_management_action(action: &str) -> bool {
+    matches!(action, "advance" | "nextdone" | "undo" | "skip" | "shift")
+}
+
+fn has_admin_access(
+    framework: &poise::FrameworkContext<'_, Data, Error>,
+    component: &serenity::ComponentInteraction,
+    data: &Data,
+) -> bool {
+    if data.config.is_admin_user(component.user.id.get()) {
+        return true;
+    }
+
+    component
+        .guild_id
+        .and_then(|guild_id| framework.serenity_context.cache.guild(guild_id))
+        .is_some_and(|guild| guild.owner_id == component.user.id)
 }
 
 fn success_message(outcome: &domain_schedule::Outcome) -> String {

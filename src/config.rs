@@ -12,6 +12,10 @@ pub struct Config {
 }
 
 impl Config {
+    pub fn is_admin_user(&self, user_id: u64) -> bool {
+        self.admin_user_ids.is_empty() || self.admin_user_ids.contains(&user_id)
+    }
+
     pub fn from_env() -> Result<Self> {
         let token = std::env::var("DISCORD_TOKEN")
             .context("DISCORD_TOKEN is required (see .env.example)")?;
