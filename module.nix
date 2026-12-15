@@ -18,6 +18,12 @@ in
       type = lib.types.str;
     };
 
+    adminUserIds = lib.mkOption {
+      description = "path to file containing comma-separated Discord admin user IDs";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+    };
+
     databasePath = lib.mkOption {
       description = "path to presentation database";
       type = lib.types.str;
@@ -55,6 +61,9 @@ in
 
       script = ''
         export DISCORD_TOKEN=$(cat ${cfg.discordToken})
+        ${lib.optionalString (cfg.adminUserIds != null) ''
+          export ADMIN_USER_IDS=$(cat ${cfg.adminUserIds})
+        ''}
         exec ${cfg.package}/bin/presentation-reminder
       '';
 
