@@ -865,18 +865,18 @@ fn actor_id(ctx: Context<'_>) -> Option<i64> {
 }
 
 async fn ensure_admin(ctx: Context<'_>) -> Result<(), DomainError> {
-    let Some(role_id) = ctx.data().config.admin_role_id else {
-        return Ok(());
-    };
-
-    if let Some(guild) = ctx.guild()
-        && guild.owner_id == ctx.author().id
-    {
+    let admin_ids = &ctx.data().config.admin_user_ids;
+    if admin_ids.is_empty() {
         return Ok(());
     }
 
-    if let Some(member) = ctx.author_member().await
-        && member.roles.iter().any(|role| role.get() == role_id)
+    let author_id = ctx.author().id.get();
+    if admin_ids.contains(&author_id) {
+        return Ok(());
+    }
+
+    if let Some(guild) = ctx.guild()
+        && guild.owner_id == ctx.author().id
     {
         return Ok(());
     }

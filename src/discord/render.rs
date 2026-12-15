@@ -24,6 +24,7 @@ pub struct RenderedSchedule {
     pub advance_label: String,
     pub skip_custom_id: Option<String>,
     pub next_presented_custom_id: Option<String>,
+    pub undo_custom_id: Option<String>,
     pub next_week_custom_id: Option<String>,
     pub prev_week_custom_id: Option<String>,
 }
@@ -72,6 +73,15 @@ pub fn render_schedule(schedule: &Schedule, items: &[Item]) -> RenderedSchedule 
     } else {
         None
     };
+    let undo_custom_id = done
+        .iter()
+        .copied()
+        .max_by(|left, right| {
+            left.done_at
+                .cmp(&right.done_at)
+                .then(left.id.cmp(&right.id))
+        })
+        .map(|item| format!("undo:{}:{}", schedule.id, item.id));
     let next_week_custom_id = current.map(|_| format!("shift:{}:1", schedule.id));
     let prev_week_custom_id = current.map(|_| format!("shift:{}:-1", schedule.id));
 
@@ -151,6 +161,7 @@ pub fn render_schedule(schedule: &Schedule, items: &[Item]) -> RenderedSchedule 
         advance_label: "Done / Advance".to_string(),
         skip_custom_id,
         next_presented_custom_id,
+        undo_custom_id,
         next_week_custom_id,
         prev_week_custom_id,
     }
@@ -324,6 +335,7 @@ mod tests {
         assert_eq!(rendered.advance_custom_id, None);
         assert_eq!(rendered.skip_custom_id, None);
         assert_eq!(rendered.next_presented_custom_id, None);
+        assert_eq!(rendered.undo_custom_id, None);
         assert_eq!(rendered.next_week_custom_id, None);
         assert_eq!(rendered.prev_week_custom_id, None);
         assert_eq!(rendered.advance_label, "Done / Advance");
@@ -356,6 +368,7 @@ mod tests {
         assert_eq!(rendered.advance_custom_id.as_deref(), Some("advance:7:11"));
         assert_eq!(rendered.skip_custom_id.as_deref(), Some("skip:7:11"));
         assert_eq!(rendered.next_presented_custom_id, None);
+        assert_eq!(rendered.undo_custom_id, None);
         assert_eq!(rendered.next_week_custom_id.as_deref(), Some("shift:7:1"));
         assert_eq!(rendered.prev_week_custom_id.as_deref(), Some("shift:7:-1"));
     }
@@ -391,6 +404,7 @@ mod tests {
             rendered.next_presented_custom_id.as_deref(),
             Some("nextdone:7:11")
         );
+        assert_eq!(rendered.undo_custom_id, None);
     }
 
     #[test]
@@ -442,6 +456,7 @@ mod tests {
         let alice = description.find("[done]").unwrap();
         let bob = description.find("~~[skipped]").unwrap();
         assert!(carol < alice && alice < bob);
+        assert_eq!(rendered.undo_custom_id.as_deref(), Some("undo:7:10"));
     }
 
     #[test]

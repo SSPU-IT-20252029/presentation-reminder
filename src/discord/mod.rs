@@ -39,6 +39,13 @@ pub fn build_message(
                 .style(serenity::ButtonStyle::Secondary),
         );
     }
+    if let Some(custom_id) = &rendered.undo_custom_id {
+        buttons.push(
+            serenity::CreateButton::new(custom_id.clone())
+                .label("Undo last")
+                .style(serenity::ButtonStyle::Secondary),
+        );
+    }
 
     let mut week_buttons = Vec::new();
     if let Some(custom_id) = &rendered.prev_week_custom_id {
@@ -106,6 +113,30 @@ pub async fn edit_schedule(
         )
         .await?;
     Ok(())
+}
+
+pub async fn sync_all_active(
+    http: &serenity::Http,
+    pool: &crate::db::Pool,
+) -> Result<usize, crate::error::BotError> {
+    let schedule_ids: Vec<i64> = {
+        let conn = pool.get()?;
+        crate::db::queries::list_active_schedules(&conn)?
+            .into_iter()
+            .map(|schedule| schedule.id)
+            .collect()
+    };
+
+    let mut synced = 0;
+    for schedule_id in schedule_ids {
+        match sync_schedule(http, pool, schedule_id).await {
+            Ok(()) => synced += 1,
+            Err(error) => {
+                tracing::warn!(%error, schedule_id, "could not refresh schedule on startup");
+            }
+        }
+    }
+    Ok(synced)
 }
 
 pub async fn sync_schedule(

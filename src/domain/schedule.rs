@@ -279,6 +279,62 @@ pub fn mark_next_presented(
     })
 }
 
+pub fn undo_last_done(
+    conn: &mut Connection,
+    schedule_id: i64,
+    expected_item_id: i64,
+    actor_id: Option<i64>,
+) -> Result<Outcome, DomainError> {
+    let tx = conn.transaction()?;
+    let schedule = load_active_schedule(&tx, schedule_id)?;
+    let items = q::get_items(&tx, schedule_id)?;
+    let latest = items
+        .iter()
+        .filter(|item| item.status == ItemStatus::Done)
+        .max_by(|left, right| {
+            left.done_at
+                .cmp(&right.done_at)
+                .then(left.id.cmp(&right.id))
+        })
+        .ok_or(DomainError::Conflict(
+            "there is no completed presentation to undo",
+        ))?;
+
+    if latest.id != expected_item_id {
+        return Err(DomainError::Conflict(
+            "the last completed presentation changed; refresh the schedule",
+        ));
+    }
+
+    let changed = q::undo_done(&tx, latest.id)?;
+    if changed == 0 {
+        return Err(DomainError::Conflict(
+            "that presentation is no longer completed",
+        ));
+    }
+
+    recompute_dates(&tx, schedule_id)?;
+    q::touch_schedule(&tx, schedule_id)?;
+    let detail = format!("Restored {} to the queue.", latest.who);
+    q::insert_transition(
+        &tx,
+        schedule_id,
+        Some(latest.id),
+        "undone",
+        &detail,
+        actor_id,
+    )?;
+    tx.commit()?;
+
+    Ok(Outcome {
+        schedule,
+        item: q::get_item(conn, latest.id)?,
+        next: q::current_item(conn, schedule_id)?,
+        action: "undone",
+        detail,
+    })
+}
+
 pub fn skip(
     conn: &mut Connection,
     item_id: i64,
@@ -892,6 +948,48 @@ mod tests {
         assert_eq!(by_who("Bob").status, ItemStatus::Done);
         assert_eq!(by_who("Bob").scheduled_date, Some(date(2026, 12, 11)));
         assert_eq!(by_who("Alice").scheduled_date, Some(date(2026, 12, 18)));
+    }
+
+    #[test]
+    fn undo_restores_the_last_advanced_presenter() {
+        let pool = pool();
+        let schedule = seeded(&pool, &[("Alice", "A"), ("Bob", "B"), ("Carol", "C")]);
+        let mut conn = pool.get().unwrap();
+        let alice = q::current_item(&conn, schedule.id).unwrap().unwrap();
+        advance(&mut conn, schedule.id, alice.id, None).unwrap();
+
+        let outcome = undo_last_done(&mut conn, schedule.id, alice.id, Some(9)).unwrap();
+        assert_eq!(outcome.item.unwrap().status, ItemStatus::Pending);
+        assert_eq!(outcome.next.unwrap().who, "Alice");
+
+        let items = items(&conn, schedule.id);
+        let by_who = |who: &str| items.iter().find(|item| item.who == who).unwrap();
+        assert_eq!(by_who("Alice").status, ItemStatus::Pending);
+        assert_eq!(by_who("Alice").scheduled_date, Some(date(2026, 12, 4)));
+        assert_eq!(by_who("Bob").scheduled_date, Some(date(2026, 12, 11)));
+        assert_eq!(by_who("Carol").scheduled_date, Some(date(2026, 12, 18)));
+    }
+
+    #[test]
+    fn undo_restores_a_next_presented_cover() {
+        let pool = pool();
+        let schedule = seeded(&pool, &[("Alice", "A"), ("Bob", "B"), ("Carol", "C")]);
+        let mut conn = pool.get().unwrap();
+        let alice = q::current_item(&conn, schedule.id).unwrap().unwrap();
+        let bob = mark_next_presented(&mut conn, schedule.id, alice.id, None)
+            .unwrap()
+            .item
+            .unwrap();
+        assert_eq!(bob.scheduled_date, Some(date(2026, 12, 4)));
+
+        undo_last_done(&mut conn, schedule.id, bob.id, None).unwrap();
+
+        let items = items(&conn, schedule.id);
+        let by_who = |who: &str| items.iter().find(|item| item.who == who).unwrap();
+        assert_eq!(by_who("Alice").scheduled_date, Some(date(2026, 12, 4)));
+        assert_eq!(by_who("Bob").status, ItemStatus::Pending);
+        assert_eq!(by_who("Bob").scheduled_date, Some(date(2026, 12, 11)));
+        assert_eq!(by_who("Carol").scheduled_date, Some(date(2026, 12, 18)));
     }
 
     #[test]

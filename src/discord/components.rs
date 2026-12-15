@@ -81,6 +81,7 @@ pub async fn handle(
             "nextdone" => {
                 domain_schedule::mark_next_presented(&mut conn, _schedule_id, item_id, actor)
             }
+            "undo" => domain_schedule::undo_last_done(&mut conn, _schedule_id, item_id, actor),
             "skip" => domain_schedule::skip(&mut conn, item_id, false, actor),
             _ => {
                 reply(component, http, "Unknown button action.").await?;

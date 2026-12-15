@@ -65,6 +65,13 @@ async fn main() -> anyhow::Result<()> {
                 } else {
                     poise::builtins::register_globally(ctx, &framework.options().commands).await?;
                 }
+
+                match discord::sync_all_active(&ctx.http, &data.pool).await {
+                    Ok(count) => tracing::info!(count, "refreshed active schedule embeds on startup"),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not refresh active schedule embeds on startup")
+                    }
+                }
                 Ok(data)
             })
         })

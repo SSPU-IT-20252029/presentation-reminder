@@ -404,6 +404,17 @@ pub fn mark_done_at(
     )
 }
 
+pub fn undo_done(conn: &Connection, id: i64) -> SqlResult<usize> {
+    conn.execute(
+        "UPDATE presentation_items
+            SET status = 'pending',
+                done_at = NULL,
+                updated_at = ?2
+          WHERE id = ?1 AND status = 'done'",
+        params![id, now_string()],
+    )
+}
+
 pub fn insert_transition(
     conn: &Connection,
     schedule_id: i64,

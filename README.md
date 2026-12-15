@@ -22,7 +22,7 @@ Set `DISCORD_TOKEN` in `.env`. Other variables are optional:
 | --- | --- | --- |
 | `DATABASE_PATH` | `./data/presentations.db` | SQLite file; created automatically. |
 | `GUILD_ID` | global | Register slash commands instantly to one server. |
-| `ADMIN_ROLE_ID` | anyone | Restrict management commands to this role plus the server owner. |
+| `ADMIN_USER_IDS` | anyone | Comma-separated Discord user IDs allowed to manage schedules, plus the server owner. |
 | `DEFAULT_LOG_CHANNEL_ID` | disabled | Fallback channel for audit embeds. |
 
 ## Build
@@ -72,19 +72,21 @@ Use `/item list schedule_id:1` to look up the item IDs required by the other
 start in 24-hour `HH:MM` form (default `08:00`) and is used for the schedule
 timestamps and countdowns. `timezone` is an IANA name (default `UTC`) used for
 those times and reminders. The posted schedule has **Done / Advance**, **Next
-presented**, **Skip**, **Previous week**, and **Next week** buttons; stale clicks
-are rejected safely. **Next presented** is for an absent presenter: the next
-presenter is marked done in the current slot and the absent presenter moves into
-their slot, so the rest of the queue keeps its dates. **Skip** permanently
-removes the current presentation from the queue without messaging or reminding
-the presenters, so later presenters move up. To postpone someone to the end
-instead, use `/item skip move_to_end:true`. The week buttons shift every
-upcoming presentation one week earlier or later, which is useful for unexpected
-days off.
+presented**, **Skip**, **Undo last**, **Previous week**, and **Next week**
+buttons; stale clicks are rejected safely. **Next presented** is for an absent
+presenter: the next presenter is marked done in the current slot and the absent
+presenter moves into their slot, so the rest of the queue keeps its dates.
+**Undo last** restores the most recently completed presentation to the queue,
+which also undoes **Next presented**. **Skip** permanently removes the current
+presentation from the queue without messaging or reminding the presenters, so
+later presenters move up. To postpone someone to the end instead, use
+`/item skip move_to_end:true`. The week buttons shift every upcoming
+presentation one week earlier or later, which is useful for unexpected days
+off.
 
-On startup the bot recalculates dates for all active schedules, so holiday and
-class-time changes also repair existing schedules. Use `/schedule show` to
-re-render a schedule message after the repair.
+On startup the bot recalculates dates for all active schedules and refreshes
+their Discord embeds, so holiday and class-time changes also repair existing
+schedules automatically.
 
 Dates automatically skip Czech public holidays and the nationwide school
 holidays (summer, Christmas, autumn, mid-year, and Easter). Regional spring

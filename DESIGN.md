@@ -252,10 +252,12 @@ Rules:
   the description is capped at 3999 characters. When rows remain, append
   `+N more`. Append the summary counts whenever the list is non-empty.
 - Buttons: `advance:<schedule_id>:<item_id>`,
-  `nextdone:<schedule_id>:<item_id>`, and `skip:<schedule_id>:<item_id>`, where
-  `item_id` is the current pending item. `nextdone` is shown only when a second
-  pending item exists. A second row contains `shift:<schedule_id>:1` (Next week)
-  and `shift:<schedule_id>:-1` (Previous week); they shift every upcoming
+  `nextdone:<schedule_id>:<item_id>`, `skip:<schedule_id>:<item_id>`, and
+  `undo:<schedule_id>:<item_id>`, where `item_id` is the current pending item
+  for the first three and the most recently completed item for `undo`. `nextdone`
+  is shown only when a second pending item exists; `undo` is shown whenever a
+  completed item exists. A second row contains `shift:<schedule_id>:1` (Next
+  week) and `shift:<schedule_id>:-1` (Previous week); they shift every upcoming
   presentation by one week. Stale clicks are rejected by the domain layer.
 
 After any mutation: `render -> channel.edit_message(message_id)`. If editing
@@ -291,9 +293,10 @@ Group commands under `/schedule`, `/item`, `/config`, and `/test`.
 | `/test dm item_id` | Send reminder DMs immediately (admin only). |
 
 `class_day` is a Discord choice parameter, so clients render it as a dropdown
-(Monday through Sunday). Management commands are gated by a single optional
-`ADMIN_ROLE_ID` from config (plus the guild owner). This is intentionally the
-only permission model; no per-command ACLs.
+(Monday through Sunday). Management commands are gated by the optional
+comma-separated `ADMIN_USER_IDS` from config (plus the guild owner). An empty
+list allows everyone. This is intentionally the only permission model; no
+per-command ACLs.
 
 ### 5.2 Create flow
 
@@ -341,7 +344,10 @@ presenter's old date while everyone after them keeps their dates. A "Skip"
 button uses `skip:<schedule_id>:<item_id>` and marks the current item `skipped`
 without moving it to the end, so the queue does not rotate. Skipped items are
 not pinged or reminded again. `/item skip` defaults to the same permanent skip;
-pass `move_to_end:true` to defer someone instead.
+pass `move_to_end:true` to defer someone instead. An "Undo last" button uses
+`undo:<schedule_id>:<item_id>`, restores the most recently completed item to
+`pending`, clears `done_at`, and recomputes dates. It reverses both **Done /
+Advance** and **Next presented** while preserving later dates.
 
 Reminder DMs carry one `mute:<item_id>` button. Clicking it toggles
 `presentation_mentions.muted` for the clicking user and that item only. The
@@ -448,8 +454,9 @@ After an `advance`, `week_offset` is reset to 0 because the done item's date
 already contains the shift.
 
 On startup, `recompute_all_active` runs this for every active schedule so
-holiday and class-time rule changes also repair existing dates. `/schedule show`
-recomputes before re-rendering.
+holiday and class-time rule changes also repair existing dates. Startup then
+calls `sync_all_active`, refreshing every active schedule embed in place. Each
+sync failure is logged and does not block the bot from starting.
 
 Only `pending` items get future dates. `done` items retain their historical
 date. `skipped` items keep the date they were skipped from, for the audit trail.
@@ -609,7 +616,7 @@ Environment (`.env`, never committed):
 DISCORD_TOKEN=...
 DATABASE_PATH=./data/presentations.db
 GUILD_ID=123456789012345678       # optional: fast guild-scoped command sync
-ADMIN_ROLE_ID=...                 # optional management gate
+ADMIN_USER_IDS=...                # optional comma-separated management gate
 DEFAULT_LOG_CHANNEL_ID=...        # optional fallback audit channel
 RUST_LOG=info
 ```
@@ -675,9 +682,9 @@ Layer boundaries:
 - **CSV errors**: report row number and line; import transaction rolls back.
 - **Past dates**: allowed; dates are recomputed from the anchor on next change.
 - **DB busy**: WAL + short transactions; retry transient `SQLITE_BUSY` once.
-- **Restart**: IDs and `message_id` are sufficient to resume; on startup no
-  proactive re-render is required. Optionally re-render active schedules on a
-  `/schedule show` or scheduled refresh, not on every boot.
+- **Restart**: IDs and `message_id` are sufficient to resume; startup refreshes
+  every active schedule embed in place. If an edit fails, the sync path reposts
+  and stores the new `message_id`.
 
 ---
 
